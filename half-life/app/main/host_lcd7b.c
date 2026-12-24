@@ -270,6 +270,9 @@ static void set_clock(const char *folder)
     settimeofday(&now, NULL);
 }
 
+// The menu offers "Change game" when Host_Main is given a function for it. The change itself is execv above.
+static void change_game(const char *name) { (void)name; }
+
 static void run_game(void)
 {
     static char game[32], path[96];
@@ -335,7 +338,8 @@ static void run_game(void)
     setenv("XASH3D_BASEDIR", XASH_SAVE_ROOT, 1);
     ESP_LOGI(TAG, "Starting %s from %s, %zu KB of PSRAM free", game, root,
              heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024);
-    const int status = Host_Main(count, args, "valve", 0, NULL);
+    snprintf(path, sizeof(path), "%s/cstrike", root);
+    const int status = Host_Main(count, args, "valve", 0, is_directory(path) ? change_game : NULL);
     ESP_LOGI(TAG, "The engine returned %d", status);
 }
 

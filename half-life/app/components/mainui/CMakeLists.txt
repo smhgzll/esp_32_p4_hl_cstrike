@@ -67,6 +67,13 @@ if(NOT CMAKE_SCRIPT_MODE_FILE)
             "void UI_WiFi_Menu( void );\nvoid UI_Board_Menu( void );\n\nclass CMenuOptions: public CMenuFramework")
         menu_adapt("menus/Configuration.cpp" "AddButton( L( \"Update\" ), L( \"Check for updates\" ),\n\t\tPC_UPDATE, msgBox.MakeOpenEvent(), QMF_NOTIFY );"
             "AddButton( L( \"Wi-Fi\" ), L( \"Join a wireless network\" ),\n\t\tstatic_cast<EDefaultBtns>( -1 ), UI_WiFi_Menu, QMF_NOTIFY );\n\tAddButton( L( \"Board\" ), L( \"Backlight, speaker, touch and keyboard\" ),\n\t\tstatic_cast<EDefaultBtns>( -1 ), UI_Board_Menu, QMF_NOTIFY );")
+        # The two games by name; there is no browser for the web site.
+        menu_adapt("menus/CustomGame.cpp" "\tgo2url = AddButton( L( \"Visit web site\" ), nullptr, PC_VISIT_WEB_SITE, MenuCb( &CMenuCustomGame::Go2Site ) );\n\tAddButton( L( \"Done\" ), nullptr, PC_DONE, VoidCb( &CMenuCustomGame::Hide ) );"
+            "\tAddButton( L( \"Done\" ), nullptr, PC_DONE, VoidCb( &CMenuCustomGame::Hide ) );\n\tgo2url = AddButton( L( \"Visit web site\" ), nullptr, PC_VISIT_WEB_SITE, MenuCb( &CMenuCustomGame::Go2Site ) );\n\tgo2url->Hide();")
+        menu_adapt("menus/CustomGame.cpp" "L( \"GameUI_Type\" ), 0.20f );" "L( \"GameUI_Type\" ), 0.0f );")
+        menu_adapt("menus/CustomGame.cpp" "L( \"Name\" ), 0.50f );" "L( \"Name\" ), 1.0f );")
+        menu_adapt("menus/CustomGame.cpp" "L( \"Ver\" ),  0.15f );" "L( \"Ver\" ), 0.0f );")
+        menu_adapt("menus/CustomGame.cpp" "L( \"Size\" ), 0.15f );" "L( \"Size\" ), 0.0f );")
         # One renderer and one panel: only the size is left to choose. The items stay, their callbacks need the page.
         menu_adapt("menus/VideoModes.cpp" "\tAddItem( vsync );\n"
             "\tAddItem( vsync );\n\trenderers.Hide();\n\twindowMode.Hide();\n\tvsync.Hide();\n")
