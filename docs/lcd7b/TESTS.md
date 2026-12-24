@@ -90,8 +90,13 @@ Internal RAM without a network: 176 KB free, at least 81 KB, or 43 KB counting o
 of memory (see [HARDWARE.md](HARDWARE.md)). With smaller Wi-Fi buffers all sizes arrive (UDP 500 to 1472 bytes: 36 of 36;
 ping with 1000, 1472 and 4000 bytes: 45 of 45), and the board joined `crossfire` in 9 s next to a player on the PC.
 Over 56 s at 256x150: 43 to 58 FPS, longest frame 68 ms, ping 16 to 54 ms, no loss, 1.5 KB/s in and 1.8 KB/s out.
-Free memory: 164 KB internal, 9.8 MB PSRAM. Joined with `connect` over the serial console; the LAN list, a map change
-by the server, a lost connection and more players have not been tried on the board.
+Free memory: 164 KB internal, 9.8 MB PSRAM. Joined with `connect` over the serial console.
+
+**25 December 2026, the server changes the map:** from `crossfire` to `boot_camp` with both players in the game. The board
+followed by itself and was playing again after 10 s, without a restart; free PSRAM was the same before and after
+(8.0 MB). `boot_camp` ran at 34 to 35 FPS with no loss. Just before the change, `crossfire` was at 26 to 28 FPS:
+drawing models took about 20 ms per frame there, against 5 ms in the first minute. One change only; a series of them, the LAN list, a lost
+connection and more than two players have not been tried on the board.
 
 Needs the board, a card with your own game files, a keyboard and a mouse. Save the present firmware first (see the
 [guide](README.md#build)). Do the steps in this order and stop at the first one that fails; keep the serial log.
