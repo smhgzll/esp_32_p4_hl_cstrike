@@ -11,7 +11,7 @@ Wi-Fi.
 
 - The LCD-**7B** with ESP32-P4 silicon v3.x. The LCD-7 and LCD-7C have other panels and pins; this firmware does not
   support them. A v1.x chip needs a different build.
-- A microSD card, FAT32 or exFAT.
+- A microSD card, FAT32 or exFAT (FAT16 on a 2 GB one), with an MBR partition table. The board cannot read GPT.
 - Your own installation of Half-Life, and of Counter-Strike 1.6 if you want it. No game data is included.
 - A USB keyboard and mouse. A hub works only if it accepts a full-speed (USB 1.1) connection, which USB 2.0 hubs do.
 - A 5 V / 2 A supply.
@@ -49,7 +49,20 @@ first: a patch is applied only to an unchanged tree.
 
 ## The card
 
-Copy the folders of your installation; leave the files as they are, because servers compare them with their own.
+Install Half-Life, and Counter-Strike 1.6 if you want it, in Steam. Put the card in the reader of the PC and run:
+
+```sh
+python3 tools/sd_card.py
+```
+
+It finds both, shows what it will copy and asks before it writes. Then it copies the files, reads them back to check them
+and unmounts the card. It writes only to a removable card, never formats it and never deletes a file on it. Run it again
+after an interruption or a game update: only what is missing or has changed is copied. For games outside Steam, name the
+folder that contains `valve` and `cstrike` with `--from`. It leaves out PC programs, videos, and the settings and saves of
+the PC.
+
+To do it by hand, copy the folders of your installation as below. Leave the files as they are, because servers compare
+them with their own.
 
 ```text
 games/
@@ -64,9 +77,10 @@ logs/               made by the game: crash dumps
 
 `valve/` and `cstrike/` may also sit in the root of the card. The game never writes to them.
 
-The menu takes some of its pictures (check boxes, slider knobs, the keyboard on the screen) from `extras.pk3`, which
-comes with every [Xash3D FWGS](https://github.com/FWGS/xash3d-fwgs/releases) download. Put it in `games/valve/`.
-Without it these are missing or show as white boxes, but still work.
+The menu takes some of its pictures (check boxes, slider knobs, the keyboard on the screen) from `extras.pk3`. The
+tool makes it from the files that `setup.sh` fetched. By hand, take it from any
+[Xash3D FWGS](https://github.com/FWGS/xash3d-fwgs/releases) download and put it in `games/valve/`. Without
+it these are missing or show as white boxes, but still work.
 
 The game modules are part of the firmware, so no `modules/` folder is needed.
 

@@ -39,7 +39,9 @@ Not fetched and not included:
 - [steam-broker](https://github.com/FWGS/steam-broker) has no license file, so it must not be passed on with this
   project. Players get it from its authors. It uses Valve's own `libsteam_api.so`.
 - MultiEmulator, the ticket emulator that Xash3D normally builds in, is left out on purpose.
-- `extras.pk3` comes with the Xash3D FWGS releases.
+- `extras.pk3` comes with the Xash3D FWGS releases. `setup.sh` fetches its source,
+  [xash-extras](https://github.com/FWGS/xash-extras), and `tools/sd_card.py` packs it onto the user's own card. The
+  repository has no license file, so do not pass the packed file on with this project.
 
 ## Game data
 

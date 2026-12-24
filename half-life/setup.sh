@@ -38,7 +38,7 @@ patch_tree() {
 }
 
 fetch xash3d https://github.com/FWGS/xash3d-fwgs 519608b769a895f5aa1a635c5a74ffda0761af2a \
-    3rdparty/library_suffix 3rdparty/mainui 3rdparty/bzip2/bzip2
+    3rdparty/library_suffix 3rdparty/mainui 3rdparty/bzip2/bzip2 3rdparty/extras/xash-extras
 git -C "$src/xash3d/3rdparty/mainui" submodule --quiet update --init --depth 1 miniutl
 patch_tree xash3d "$port/half-life/xash3d-lcd7b.patch"
 

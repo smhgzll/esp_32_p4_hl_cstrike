@@ -63,6 +63,12 @@ separate network.
 The client tells the truth about itself: its name starts with `[Xash3D]` and it reports its own version. Some servers kick
 clients that are not Valve's. This port does nothing to avoid that.
 
+## The card tool
+
+`tools/sd_card.py` was tested with `tools/test_sd_card.py` and on a 2 GB FAT16 image with 3,528 made-up files (519 MB):
+interrupted and continued, card up to date, refused, too little space; afterwards all files were equal, `fsck.fat` had no
+complaints and a file that was on the card before was still there. It has not run with a real card or the real games yet.
+
 ## First session on the board
 
 **24 December 2026, commit 5852ff4:** flashed at 921600 baud, all hashes verified. The serial log shows chip v3.2, 32 MB
