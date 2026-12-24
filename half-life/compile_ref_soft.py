@@ -464,18 +464,30 @@ def move_renderer_scratch(source_dir, output):
         "byte basespans[MAXSPANS * sizeof( espan_t ) + CACHE_SIZE];":
             "static byte basespans[MAXSPANS * sizeof( espan_t ) + CACHE_SIZE];",
         "int bottom = RI.vrectbottom - 1;\n\n\tfor( iv = 0; iv < bottom; iv++ )": """
-	int top = 0, bottom = RI.vrectbottom - 1;
+	// The rows above a small view (the spectator's inset) still have the edges of the view drawn before it:
+	// R_BeginEdgeFrame clears only the rows of this view.
+	int top = RI.vrect.y, bottom = RI.vrectbottom - 1;
 	if( alphaspans && !sw_drawflat.value )
 	{
 		// Each emitted edge is inserted on its first row and removed on its
 		// last row. No background pixels are drawn by the translucent pass.
-		top = RI.vrect.y;
 		while( top <= bottom && !newedges[top] ) ++top;
 		if( top > bottom ) return;
 		while( bottom > top && !removeedges[bottom] ) --bottom;
 	}
 
 	for( iv = top; iv < bottom; iv++ )""",
+        # Nothing was drawn where the view shows no part of the map (around the overview map, a spectator outside
+        # the walls), so old pictures stayed there.
+        "\t\t\telse if( s->flags & SURF_DRAWSKY )\n\t\t\t\tD_BackgroundSurf( s );": """\t\t\telse if( s == &surfaces[1] )
+			{
+				d_zistepu = d_zistepv = 0;
+				d_ziorigin = -0.9;
+				D_FlatFillSurface( s, 0 );
+				D_DrawZSpans( s->spans );
+			}
+			else if( s->flags & SURF_DRAWSKY )
+				D_BackgroundSurf( s );""",
     })
 
 
@@ -578,6 +590,10 @@ static inline pixel_t R_LightPixel( pixel_t source, int light )
     adapt(source_dir / "r_surf.c", output / "r_surf.c", {
         "vid.colormap[( pix >> 3 ) | (( light & 0x1f00 ) << 5 )] | ( pix & 7 )":
             "R_LightPixel( pix, light )",
+        # A decal can lie completely above the surface: the unsigned height wrapped around and the loop ran out of
+        # the texture (a crash after some minutes of deathmatch).
+        "\t\t\theight += y;\n\t\t\ty = 0;": "\t\t\tif( h + y <= 0 )\n\t\t\t\tcontinue;\n\t\t\theight += y;\n\t\t\ty = 0;",
+        "\t\tqboolean     transparent;\n": "\t\tqboolean     transparent = false;\n",
     })
 
 
