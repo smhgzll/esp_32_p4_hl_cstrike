@@ -1,7 +1,7 @@
 # Tests of the LCD-7B build
 
-**On the board, only the start has run so far (see [below](#first-session-on-the-board)), so there are no measured frame
-rates.** The tests below ran on 24 December 2026 in the
+**On the board, Half-Life runs: see [below](#first-session-on-the-board) for what was tried and the measured frame times.**
+The other tests ran on 24 December 2026 in the
 [PC simulation](../../half-life/simulator/README.md): the firmware's own sources, compiled for 32-bit x86, with ESP-IDF's
 memory allocator and exactly the memory the firmware leaves free. It shows crashes, wrong pictures and what doesn't fit.
 It cannot show speed, and the drivers are not part of it.
@@ -77,6 +77,13 @@ PSRAM at 250 MHz with its memory test passed, 24,947 KB of it free, the panel dr
 40 MHz, and after 1.8 s the message "No game files". That is as far as it goes without a game. The picture on the panel
 was not checked. "Incorrect size of core dump image" in the log is left over from the previous firmware and harmless.
 
+**The same day, with Half-Life on the card:** the first start crashed in a loop, because the engine's small blocks used up
+the internal RAM reserved for drivers (fixed in fa64cea). Since then: main menu 3 s after power-on, keyboard and mouse
+recognised, sound, `c1a0`, `c2a5` and `crossfire` load in 7 to 11 s and run; pictures read back over the serial console
+look right. A Wi-Fi scan got no answer from the ESP32-C6 (firmware 1.5.4) until it was changed to the kind that does not
+block; now it finds 9 networks. Joining one, servers, touch, saved games, a hub and Counter-Strike have not been tried.
+Internal RAM without a network: 176 KB free, at least 81 KB, or 43 KB counting only memory for DMA.
+
 Needs the board, a card with your own game files, a keyboard and a mouse. Save the present firmware first (see the
 [guide](README.md#build)). Do the steps in this order and stop at the first one that fails; keep the serial log.
 
@@ -102,11 +109,14 @@ Needs the board, a card with your own game files, a keyboard and a mouse. Save t
 
 | Picture size | `c1a0`, ms per frame | `de_dust2` with 1 player | `de_dust2` with 10 players |
 |---|---|---|---|
-| 200x120 | | | |
-| 256x150 | | | |
-| 320x192 | | | |
-| 400x240 | | | |
-| 512x300 | | | |
+| 200x120 | 29.3 (34 FPS), worst 87 | | |
+| 256x150 | 34.5 (29 FPS), worst 75 | | |
+| 320x192 | 41.8 (24 FPS), worst 85 | | |
+| 400x240 | 51.6 (19 FPS), worst 95 | | |
+| 512x300 | 68.2 (15 FPS), worst 123 | | |
+
+Means of 200 frames (`p4_bench 200`) standing still, with one practice bot in the map. Also at 256x150: `c1a0` looking at a
+near wall without the bot 25.5 ms (39 FPS), `crossfire` 23.9 ms (42 FPS), `c2a5` 30.1 ms with one stop of 1.2 s.
 
 Things most likely to need work: internal RAM with Wi-Fi, USB and sound together; the USB port at full speed; the wait
 for the card while Wi-Fi is busy.
