@@ -1,0 +1,178 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index f1b7a31..28ac077 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -18,6 +18,7 @@ endif()
+ option(BUILD_CLIENT "Build client library." ON)
+ option(BUILD_MAINUI "Build menu library." ON)
+ option(BUILD_SERVER "Build server library." ON)
++option(BUILD_EXTRAS "Download bot graphs and pack extras.pk3." ON)
+ option(ENABLE_YY_THUNKS "Enable YY-Thunks for Windows XP compatibility." ON)
+ 
+ set(GAME_DIR "cstrike" CACHE STRING "Game directory name.")
+@@ -34,7 +35,7 @@ if(VITA)
+ 	add_compile_options(-fno-use-cxa-atexit)
+ endif()
+ 
+-if(NOT WIN32 AND NOT APPLE AND NOT VITA)
++if(NOT WIN32 AND NOT APPLE AND NOT VITA AND NOT XASH_ESP32)
+ 	add_link_options(-Wl,--no-undefined)
+ endif()
+ 
+@@ -86,6 +87,10 @@ if(BUILD_MAINUI)
+ 	yy_thunks_apply(menu)
+ endif()
+ 
++if(NOT BUILD_EXTRAS)
++	return()
++endif()
++
+ set(GRAPHS_OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/graphs")
+ 
+ execute_process(
+diff --git a/cl_dll/CMakeLists.txt b/cl_dll/CMakeLists.txt
+index b0af818..833ad6e 100644
+--- a/cl_dll/CMakeLists.txt
++++ b/cl_dll/CMakeLists.txt
+@@ -22,6 +22,22 @@ list(REMOVE_ITEM CS_WPN_SRC "${CMAKE_CURRENT_SOURCE_DIR}/cs_wpn/cs_baseentity.cp
+ list(APPEND CS_CLIENT_SRC ../common/interface.cpp)
+ list(APPEND CS_CLIENT_SRC ../public/utflib.cpp)
+ 
++if(XASH_ESP32)
++	# newlib hides strcasestr and friends without this.
++	add_definitions(-D_GNU_SOURCE)
++	# int32_t is long here, which makes CNumStr( int ) ambiguous. Only the
++	# unused half of bitstring.cpp needs CUtlBuffer; --gc-sections drops it.
++	list(FILTER MINIUTL_SRC EXCLUDE REGEX "utlbuffer\\.cpp$")
++	# The code never throws or uses RTTI. Hidden visibility leaves only the
++	# marked exports in the symbol table that the ELF loader keeps in memory.
++	add_compile_options(
++		"$<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions;-fno-rtti;-fno-threadsafe-statics>"
++		-fno-asynchronous-unwind-tables -fno-unwind-tables
++		-fvisibility=hidden -ffunction-sections -fdata-sections
++		# The FPU is single precision only. Plain literals such as 0.5 pulled in soft-float calls per bone.
++		-fsingle-precision-constant)
++endif()
++
+ if(HAVE_STRLCPY)
+ 	add_definitions(-DHAVE_STRLCPY)
+ else()
+diff --git a/cmake/LibraryNaming.cmake b/cmake/LibraryNaming.cmake
+index b1d8194..3d79c1b 100644
+--- a/cmake/LibraryNaming.cmake
++++ b/cmake/LibraryNaming.cmake
+@@ -41,6 +41,7 @@ endmacro()
+ 
+ set(CMAKE_REQUIRED_INCLUDES "${PROJECT_SOURCE_DIR}/public/")
+ check_build_target(XASH_64BIT)
++check_group_build_target(XASH_ESP32 XASH_PLATFORM)
+ check_group_build_target(XASH_WIN32 XASH_PLATFORM)
+ check_group_build_target(XASH_ANDROID XASH_PLATFORM)
+ check_group_build_target(XASH_LINUX XASH_PLATFORM)
+@@ -88,7 +89,9 @@ endif()
+ unset(CMAKE_REQUIRED_INCLUDES)
+ 
+ # engine/common/build.c
+-if(XASH_ANDROID)
++if(XASH_ESP32)
++	set(BUILDOS "esp32")
++elseif(XASH_ANDROID)
+ 	set(BUILDOS "android")
+ elseif(XASH_WIN32 OR XASH_LINUX OR XASH_APPLE)
+ 	set(BUILDOS "") # no prefix for default OS
+diff --git a/common/cl_entity.h b/common/cl_entity.h
+index 0371a68..323a910 100644
+--- a/common/cl_entity.h
++++ b/common/cl_entity.h
+@@ -62,7 +62,11 @@ typedef struct
+ 
+ typedef struct cl_entity_s cl_entity_t;
+ 
++#if defined( LAKESHARK_ESP32 ) && defined( LAKESHARK_ENTITY_HISTORY )
++#define HISTORY_MAX LAKESHARK_ENTITY_HISTORY
++#else
+ #define HISTORY_MAX		64  // Must be power of 2
++#endif
+ #define HISTORY_MASK	( HISTORY_MAX - 1 )
+ 
+ 
+@@ -85,7 +89,11 @@ struct cl_entity_s
+ 	entity_state_t			curstate;   // The state information from the last message received from server
+ 
+ 	int						current_position;  // Last received history update index
++#if defined( LAKESHARK_ESP32 ) && LAKESHARK_ENTITY_HISTORY == 32
++	position_history_t		*ph;		// Allocated by the engine on first update
++#else
+ 	position_history_t		ph[ HISTORY_MAX ];   // History of position and angle updates for this player
++#endif
+ 
+ 	mouth_t					mouth;			// For synchronizing mouth movements.
+ 
+diff --git a/common/interface.cpp b/common/interface.cpp
+index a13a9fd..53c11f8 100644
+--- a/common/interface.cpp
++++ b/common/interface.cpp
+@@ -10,7 +10,14 @@
+ #include <stdio.h>
+ #include "interface.h"
+ 
+-#if XASH_PSVITA == 1
++#if defined LAKESHARK_ESP32
++// The firmware owns module loading. The client only uses the local factory.
++#define dlopen( name, mode ) ( (void)( name ), (void *)NULL )
++#define dlclose( handle ) (void)( handle )
++#define dlerror() "dynamic loading is unavailable"
++#define RTLD_NOW 0
++#include <unistd.h>
++#elif XASH_PSVITA == 1
+ #include <unistd.h>
+ #define VRTLD_LIBDL_COMPAT
+ #include <vrtld.h>
+diff --git a/common/interface.h b/common/interface.h
+index 7487ea3..5de135b 100644
+--- a/common/interface.h
++++ b/common/interface.h
+@@ -30,7 +30,11 @@
+ 
+ #if !defined( _WIN32 )
+ #define HMODULE        void *
++#if defined LAKESHARK_ESP32
++#define GetProcAddress( module, name ) ( (void)( module ), (void)( name ), (void *)NULL )
++#else
+ #define GetProcAddress dlsym
++#endif
+ #define _snprintf snprintf
+ #endif
+ 
+diff --git a/engine/cdll_int.h b/engine/cdll_int.h
+index e37b19c..37b9135 100644
+--- a/engine/cdll_int.h
++++ b/engine/cdll_int.h
+@@ -107,7 +107,12 @@ typedef struct module_s
+ #include "in_buttons.h"
+ #endif
+ 
++#if defined( LAKESHARK_ESP32 ) && LAKESHARK_ENTITY_HISTORY == 32
++// Must match the firmware: cl_entity_t.ph is a pointer in this layout.
++#define CLDLL_INTERFACE_VERSION 0x4c21
++#else
+ #define CLDLL_INTERFACE_VERSION		7
++#endif
+ 
+ extern void LoadSecurityModuleFromDisk(char * pszDllName);
+ extern void LoadSecurityModuleFromMemory( unsigned char * pCode, int nSize );
+diff --git a/public/build.h b/public/build.h
+index 3fdfede..e18222d 100644
+--- a/public/build.h
++++ b/public/build.h
+@@ -95,7 +95,9 @@ Then you can use another oneliner to query all variables:
+ //           PLATFORM DETECTION CODE
+ //
+ //================================================================
+-#if defined _WIN32
++#if defined LAKESHARK_ESP32
++	#define XASH_ESP32 1
++#elif defined _WIN32
+ 	#define XASH_WIN32 1
+ #elif defined __WATCOMC__ && defined __DOS__
+ 	#define XASH_DOS4GW 1
