@@ -12,7 +12,7 @@ board yet.
 | Panel | EK79007, 1024x600, MIPI-DSI, 2 lanes at 1000 Mbit/s, about 60 Hz | [board] |
 | Touch | GT911, 5 points, address 0x5D or 0x14 | [board] |
 | Sound | ES8311 codec, speaker amplifier on GPIO53 | [BSP] |
-| Wi-Fi | ESP32-C6 on SDIO, through esp_hosted; the C6 keeps its factory firmware | [board] |
+| Wi-Fi | ESP32-C6 on SDIO, through esp_hosted. The board comes with 1.4.7 on the C6; the test board has the experimental 1.5.4 with Bluetooth audio since 28 November 2026 | [board] |
 | Card | microSD, 4-bit, up to 40 MHz | [board] |
 | Serial console | CH343 on the Type-C connector marked UART, 115200 baud | [board] |
 | USB host | USB-A, 5 V always on | [BSP] |
@@ -46,8 +46,9 @@ On-chip supplies: channel 3 gives the DSI interface 2.5 V, channel 4 the card an
 | Silicon v3.x encodes vector instructions differently from v1.x | builds for v3.x only and uses no code made for v1.x | [source] |
 | No battery clock | starts the clock at the newest saved game | [source] |
 
-The C6 firmware and the host library must match: this port uses esp_hosted 1.4.7, which worked with the factory firmware
-of this board.
+The C6 firmware and the host library must match. This port uses esp_hosted 1.4.7 and never writes to the C6. P4-DOS found
+24 networks on the test board with the same version; joining a network with it has not been tried **[open]**. If Wi-Fi
+fails there, compare with esp_hosted 1.4.0, which the SDR7B firmware uses.
 
 ## Use of the chip
 

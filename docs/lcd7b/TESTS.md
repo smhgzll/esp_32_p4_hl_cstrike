@@ -77,7 +77,7 @@ Needs the board, a card with your own game files, a keyboard and a mouse. Save t
 | 6 | New game, `p4_stats 2` | picture, sound, frame rate; write the overlay down |
 | 7 | Save, switch off, on, load | the saved game is there |
 | 8 | `p4_bench 300` at each picture size, standing at the start of `c1a0` | frame times for the table below |
-| 9 | Options, Wi-Fi | networks listed, joined, address shown |
+| 9 | Options, Wi-Fi | networks listed, joined, address shown (see the note on the ESP32-C6 in [HARDWARE.md](HARDWARE.md)) |
 | 10 | LAN game with a Xash3D server on the PC, `crossfire` | listed and joined |
 | 11 | The same with HLDS, `boot_camp` | listed and joined |
 | 12 | Counter-Strike, `de_dust2`, then `de_dust`, `cs_assault`, `cs_office`, `fy_iceworld` | joined; ping and loss in the overlay |
