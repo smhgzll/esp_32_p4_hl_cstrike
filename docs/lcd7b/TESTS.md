@@ -108,6 +108,40 @@ opened by name work there in both games; on the board the page has not been open
 serial console looks right. Alone on the server, before choosing a team: 19 to 23 FPS at 512x300, ping 45 to 87 ms, no
 loss, 9.1 MB PSRAM free. **Loading took 36 s**, against 7 to 11 s for Half-Life maps, and the reason is not known yet.
 
+**25 December 2026, playing Counter-Strike:** the first real game on the board showed what the simulator had not been
+asked about. All of this is fixed, flashed and checked in the simulator at 256x150, 400x240 and 512x300:
+
+| Reported | Cause | Now |
+|---|---|---|
+| Number and letter keys do nothing, no team can be chosen | the engine binds no letters or digits, and the card tool leaves out the PC's `config.cfg` | a game without its own letter bindings takes them from its `gfx/shell/kb_def.lst` |
+| No crosshair | the automatic size was made for 640 columns or more | larger on small pictures |
+| Shadows not wanted | | `cl_shadows` is 0 by default |
+| HUD parts overlap | HUD scaled for a wider picture | scaled to 512 columns in Counter-Strike, 320 in Half-Life; digits keep their shape when shrunk |
+| Round timer | whole seconds | hundredths added |
+| Scoreboard unreadable | columns made for 640 columns | full width and closer rows on small pictures, without the health and money columns |
+| Buy menu does not fit | fixed line height | line height follows the length of the menu |
+| Weapons look bent | model corners were rounded to whole pixels | corners in 1/16 pixel, new triangle setup |
+
+The memory-checked simulator ran three clients at these sizes through the menus and the scoreboard without an error.
+
+Frame rates on the board, on Valve's server on the PC, during play and therefore not repeatable to the frame:
+
+| Map | Picture | FPS |
+|---|---|---|
+| `de_dust2` | 256x150 | 30 to 37 |
+| `de_dust2` | 400x240 | 17 to 29 |
+| `de_airstrip` | 400x240 | 10 to 11 (2.5 before) |
+
+**Open, in this order:**
+
+1. Frame rate. Core 1 is idle 72 to 88 % of the time. Core 0 on `de_dust2` at 400x240, 10 s of samples: model spans
+   14 %, world spans 13 %, HUD pictures (`R_DrawStretchPic`) 13 %, colour conversion 7 %, triangle setup 7 %. Nearly half
+   of the HUD part is `R_MergePixels`, which shrinks the same digits again in every frame; keep the shrunken pictures.
+2. Loading a Counter-Strike map takes 28 to 34 s, most of it in one stop between "Client entities" and "Setting up
+   renderer". Send `p4_pcprofile 1` before `connect`: the console does not run during the stop.
+3. Not tried on the board: the player setup page since its fix, touch, saves, a hub, the LAN list, a lost connection, a
+   series of map changes, a full server, the Steam broker.
+
 Needs the board, a card with your own game files, a keyboard and a mouse. Save the present firmware first (see the
 [guide](README.md#build)). Do the steps in this order and stop at the first one that fails; keep the serial log.
 

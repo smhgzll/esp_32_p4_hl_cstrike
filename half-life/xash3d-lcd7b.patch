@@ -535,7 +535,7 @@ index 4231e902..225fbeb9 100644
  		if( fabs( val1 - val2 ) > STYLE_LERPING_THRESHOLD )
  		{
 diff --git a/engine/client/client.h b/engine/client/client.h
-index 1df2cf33..e344e47d 100644
+index 1df2cf33..a26c41cf 100644
 --- a/engine/client/client.h
 +++ b/engine/client/client.h
 @@ -205,6 +205,9 @@ typedef struct
@@ -558,6 +558,16 @@ index 1df2cf33..e344e47d 100644
  
  //
  // cl_render.c
+@@ -1288,6 +1294,9 @@ void CL_PlayVideo_f( void );
+ int Key_IsDown( int keynum );
+ void Key_Event( int key, int down );
+ void Key_Init( void );
++#if LAKESHARK_XASH_LCD7B
++void Key_GameDefaults( void );
++#endif
+ void Key_WriteBindings( file_t *f );
+ const char *Key_GetBinding( int keynum );
+ const char *Key_GetDefaultBinding( int keynum );
 diff --git a/engine/client/console.c b/engine/client/console.c
 index 09cd8765..c1a0d3a5 100644
 --- a/engine/client/console.c
@@ -575,7 +585,7 @@ index 09cd8765..c1a0d3a5 100644
  static CVAR_DEFINE_AUTO( con_showcompletion, "1", FCVAR_ARCHIVE, "perform simplified autocompletion while typing" );
  
 diff --git a/engine/client/dll_int/cl_game.c b/engine/client/dll_int/cl_game.c
-index b62dec37..e231d78e 100644
+index b62dec37..80ef58ec 100644
 --- a/engine/client/dll_int/cl_game.c
 +++ b/engine/client/dll_int/cl_game.c
 @@ -1224,6 +1224,14 @@ static qboolean CL_LoadHudSprite( const char *szSpriteName, model_t *m_pSprite,
@@ -593,19 +603,41 @@ index b62dec37..e231d78e 100644
  	fs_offset_t size;
  	byte *buf = FS_LoadFile( szSpriteName, &size, false );
  	if( buf == NULL )
-@@ -1648,6 +1656,11 @@ int GAME_EXPORT CL_GetScreenInfo( SCREENINFO *pscrinfo )
+@@ -1632,6 +1640,10 @@ static void GAME_EXPORT CL_FillRGBA( int x, int y, int w, int h, int r, int g, i
+ 	a = bound( 0, a, 255 );
+ 
+ 	SPR_AdjustSize( &x_, &y_, &w_, &h_ );
++#if LAKESHARK_XASH_LCD7B // a crosshair's lines stay visible in a HUD drawn smaller
++	if( w > 0 ) w_ = Q_max( w_, 1.0f );
++	if( h > 0 ) h_ = Q_max( h_, 1.0f );
++#endif
+ 
+ 	ref.dllFuncs.FillRGBA( kRenderTransAdd, x_, y_, w_, h_, r, g, b, a );
+ }
+@@ -1648,6 +1660,11 @@ int GAME_EXPORT CL_GetScreenInfo( SCREENINFO *pscrinfo )
  	qboolean apply_scale_factor = false; // we don't want floating point inaccuracies
  	float scale_factor = hud_scale.value;
  
-+#if LAKESHARK_XASH_LCD7B // 0: at least 320 columns, and no more than 640 on this small panel
++#if LAKESHARK_XASH_LCD7B // 0: at least the columns the game's HUD needs, and no more than 640 on this small panel
 +	if( !scale_factor )
-+		scale_factor = refState.width < 320 ? refState.width / 320.0f : refState.width > 640 ? refState.width / 640.0f : 1.0f;
++		scale_factor = refState.width / bound( hud_scale_minimal_width.value, refState.width, 640.0f );
 +#endif
 +
  	if( FBitSet( hud_fontscale.flags, FCVAR_CHANGED ))
  	{
  		CL_FreeFont( &cls.creditsFont );
-@@ -3926,6 +3939,10 @@ static model_t *pfnStudio_Mod_ForName( const char *name, int crash )
+@@ -3109,6 +3126,10 @@ static void GAME_EXPORT CL_FillRGBABlend( int x, int y, int w, int h, int r, int
+ 	a = bound( 0, a, 255 );
+ 
+ 	SPR_AdjustSize( &x_, &y_, &w_, &h_ );
++#if LAKESHARK_XASH_LCD7B // a crosshair's lines stay visible in a HUD drawn smaller
++	if( w > 0 ) w_ = Q_max( w_, 1.0f );
++	if( h > 0 ) h_ = Q_max( h_, 1.0f );
++#endif
+ 
+ 	ref.dllFuncs.FillRGBA( kRenderTransTexture, x_, y_, w_, h_, r, g, b, a );
+ }
+@@ -3926,6 +3947,10 @@ static model_t *pfnStudio_Mod_ForName( const char *name, int crash )
  
  static void *pfnStudio_Mod_Extradata( model_t *mod )
  {
@@ -639,7 +671,7 @@ index 9cc5cf05..6ad24594 100644
  		Host_Error( "%s: unknown type %d\n", __func__, type );
  
 diff --git a/engine/client/input/in_keys.c b/engine/client/input/in_keys.c
-index 82f733b2..2dd5c914 100644
+index 82f733b2..c2755188 100644
 --- a/engine/client/input/in_keys.c
 +++ b/engine/client/input/in_keys.c
 @@ -282,6 +282,7 @@ void GAME_EXPORT Key_SetBinding( int keynum, const char *binding )
@@ -650,7 +682,50 @@ index 82f733b2..2dd5c914 100644
  }
  
  
-@@ -525,7 +526,7 @@ Autocomplete for bind command
+@@ -425,6 +426,42 @@ static void Key_Reset_f( void )
+ 		Key_SetBinding( keynames[i].keynum, keynames[i].binding );
+ }
+ 
++#if LAKESHARK_XASH_LCD7B
++/*
++===================
++Key_GameDefaults
++
++The PC game brings its keys in config.cfg, which stays on the PC, and keynames[] has no letters or digits.
++Take the list behind the menu's "Use defaults" while this game has no settings of its own, or none with a letter.
++===================
++*/
++void Key_GameDefaults( void )
++{
++	if( FS_FileExists( "config.cfg", true ))
++	{
++		for( int i = 'a'; i <= 'z'; i++ )
++		{
++			if( !COM_StringEmptyOrNULL( keys[i].binding ))
++				return;
++		}
++	}
++
++	char *const list = (char *)FS_LoadFile( "gfx/shell/kb_def.lst", NULL, false );
++	char *text = list;
++	string key, command;
++
++	while( text && ( text = COM_ParseFile( text, key, sizeof( key ))) && ( text = COM_ParseFile( text, command, sizeof( command ))))
++	{
++		const int keynum = Key_StringToKeynum( Q_strcmp( key, "\\\\" ) ? key : "\\" );
++
++		if( keynum > 0 && keynum != K_ESCAPE )
++			Key_SetBinding( keynum, command );
++	}
++
++	if( list ) Mem_Free( list );
++}
++#endif
++
+ /*
+ ===================
+ Key_Bind_f
+@@ -525,7 +562,7 @@ Autocomplete for bind command
  qboolean Cmd_GetKeysList( const char *s, char *completedname, int length, qboolean print_suggestions )
  {
  	size_t i, numkeys;
@@ -924,6 +999,20 @@ index 40372df4..e511701e 100644
  	if( !Q_strcmp( var->name, "sv_cheats" ))
  		host.allow_cheats = Q_atoi( var->string );
  }
+diff --git a/engine/common/host.c b/engine/common/host.c
+index 9a3091e8..5af030af 100644
+--- a/engine/common/host.c
++++ b/engine/common/host.c
+@@ -1312,6 +1312,9 @@ int EXPORT Host_Main( int argc, char **argv, const char *progname, int bChangeGa
+ 		// exec all files from userconfig.d
+ 		Cbuf_AddText( "userconfigd\n" );
+ 		Cbuf_Execute();
++#if LAKESHARK_XASH_LCD7B
++		Key_GameDefaults();
++#endif
+ 		break;
+ 	case HOST_DEDICATED:
+ 		// allways parse commandline in dedicated-mode
 diff --git a/engine/common/host_state.c b/engine/common/host_state.c
 index 0a962021..ce63e22c 100644
 --- a/engine/common/host_state.c

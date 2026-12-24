@@ -335,8 +335,6 @@ static void run_game(void)
         "+_snd_mixahead", "0.3",
         // The menu's pictures are released during a game.
         "+ui_renderworld", "1",
-        // The scale itself follows the picture size, see CL_GetScreenInfo.
-        "+hud_scale_minimal_width", "320",
     };
     int count = 0;
     while (args[count]) ++count;
@@ -346,6 +344,9 @@ static void run_game(void)
     args[count++] = game;
     args[count++] = "-clientlib";
     args[count++] = XASH_ASSET_ROOT "/client.so";
+    // The columns the HUD needs; its scale follows from them and the picture size, see CL_GetScreenInfo.
+    args[count++] = "+hud_scale_minimal_width";
+    args[count++] = strcmp(game, "cstrike") ? "320" : "512";
     if (strcmp(game, "cstrike")) {
         args[count++] = "-dll";
         args[count++] = XASH_ASSET_ROOT "/server.so";

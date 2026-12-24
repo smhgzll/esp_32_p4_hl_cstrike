@@ -741,6 +741,11 @@ static inline pixel_t GL_PackSoftwarePixel""",
     edge = output / "r_edge.c"
     adapt(edge, edge, {
         "\tmiplevel = 0;\n\tcacheblock = R_GetTexture( pface": "\tmiplevel = 0;\n\tcacheblock = R_UseTexture( pface",
+        # Brush models always took the largest texture, even far away. The plants of de_airstrip then need 7.5 MB of
+        # surface cache in one view, and with 2 MB every surface was built again in every frame: 2.5 FPS.
+        "\t\tmiplevel = 1;\n\telse\n\t\tmiplevel = 0;\n":
+            "\t\tmiplevel = 1;\n\telse\n\t\tmiplevel = D_MipLevelForScale( s->nearzi * scale_for_mip );\n"
+            "\twhile( 1 << miplevel > gEngfuncs.Mod_SampleSizeForFace( pface ))\n\t\tmiplevel--;\n",
         "SURF_DRAWTURB )\n\t{\n\t\tcacheblock = R_GetTexture( pface":
             "SURF_DRAWTURB )\n\t{\n\t\tcacheblock = R_UseTexture( pface",
     })
@@ -1116,33 +1121,6 @@ static void Mod_BrushUnloadTextures( model_t *mod )""",
 def single_precision_rounding(source_dir, output):
     # The P4 FPU is single precision. floor/ceil of a float expression promote
     # to soft-float double; floorf/ceilf return the same integers.
-    poly = output / "r_polyse.c"
-    adapt(poly, poly, {
-        "x = floor( numer / denom );": "x = floorf( numer / denom );",
-        "r = (int)floor( numer - ( x * denom ));": "r = (int)floorf( numer - ( x * denom ));",
-        "x = floor( -numer / denom );": "x = floorf( -numer / denom );",
-        "r = (int)floor( -numer - ( x * denom ));": "r = (int)floorf( -numer - ( x * denom ));",
-        # Every front-facing triangle rounds two light gradients. fcvt.w.s with
-        # round-up gives the integer ceilf would; out of range and NaN saturate
-        # the same way as the truncating conversion of ceilf's result.
-        "ceil(( t1 * p01_minus_p21 - t0 * p11_minus_p21 ) * xstepdenominv );":
-            "R_CeilToInt(( t1 * p01_minus_p21 - t0 * p11_minus_p21 ) * xstepdenominv );",
-        "ceil(( t1 * p00_minus_p20 - t0 * p10_minus_p20 ) * ystepdenominv );":
-            "R_CeilToInt(( t1 * p00_minus_p20 - t0 * p10_minus_p20 ) * ystepdenominv );",
-        "static void FloorDivMod( float numer, float denom, int *quotient, int *rem )":
-            """static inline int R_CeilToInt( float value )
-{
-#if defined( __riscv ) && defined( __riscv_flen )
-	int result;
-	__asm__( "fcvt.w.s %0, %1, rup" : "=r"( result ) : "f"( value ));
-	return result;
-#else
-	return (int)ceilf( value );
-#endif
-}
-
-static void FloorDivMod( float numer, float denom, int *quotient, int *rem )""",
-    })
     adapt(source_dir / "r_rast.c", output / "r_rast.c", {
         "ceilv0 = (int) ceil( v0 );": "ceilv0 = (int) ceilf( v0 );",
         "r_ceilv1 = (int) ceil( r_v1 );": "r_ceilv1 = (int) ceilf( r_v1 );",
@@ -2255,6 +2233,50 @@ def fast_screen_fade(source, output):
     # Alpha 1..3 keeps the screen's low six bits, 4..6 keeps the source's.
     anchor = "\tR_DrawStretchPicImplementation( x + vid.offset2d[0]"
     adapt(source / "r_draw.c", output / "r_draw.c", {
+        # A smaller HUD skips source pixels, and with them the thin lines of digits and letters.
+        "static void R_DrawStretchPicImplementation(": """// The source pixels that share one on the screen: halfway between their average, which loses thin bright lines,
+// and the brightest, which fills outlined digits.
+static pixel_t R_MergePixels( const pixel_t *source, int columns, int rows, int width, qboolean transparent )
+{
+	const int count = columns * rows;
+	int sum[4] = { 0 }, most[4] = { 0 };
+
+	for( ; rows > 0; rows--, source += width )
+	{
+		for( int i = 0; i < columns; i++ )
+		{
+			const pixel_t p = transparent ? source[i] << 3 : source[i]; // RRRGGGBB rrgggbbb of a 565 color
+			if( !p ) continue; // most of a digit or letter: black adds nothing
+			const int part[4] = { ( p >> 11 & 28 ) | ( p >> 6 & 3 ), ( p >> 7 & 56 ) | ( p >> 3 & 7 ),
+				( p >> 5 & 24 ) | ( p & 7 ), transparent ? source[i] >> 13 : 7 };
+
+			if( !part[3] ) continue;
+			for( int c = 0; c < 4; c++ )
+			{
+				sum[c] += part[c];
+				most[c] = Q_max( most[c], part[c] );
+			}
+		}
+	}
+
+	if( !most[3] ) return 0;
+	for( int c = 0; c < 4; c++ )
+		sum[c] = ( sum[c] + most[c] * count ) / ( 2 * count );
+
+	const unsigned p = ( sum[0] >> 2 ) << 13 | ( sum[1] >> 3 ) << 10 | ( sum[2] >> 3 ) << 8 |
+		( sum[0] & 3 ) << 6 | ( sum[1] & 7 ) << 3 | ( sum[2] & 7 );
+	return transparent ? sum[3] << 13 | p >> 3 : p;
+}
+
+static void R_DrawStretchPicImplementation(""",
+        "\t\tuint fstep = (( s2 - s1 ) << 16 ) / w;\n": """\t\tuint fstep = (( s2 - s1 ) << 16 ) / w;
+		const int rows = (( skip + v + 1 ) * ( t2 - t1 ) - 1 ) / h + t1 - (int)sv + 1;
+		// not the radar: that takes 10 ms and has nothing to lose
+		const qboolean shrink = vid.rendermode == kRenderTransAdd && w * h <= 1024 && ( rows > 1 || fstep > 0x10000 );
+""",
+        "\t\t\tpixel_t src = source[f >> 16];\n": """\t\t\tpixel_t src = shrink ? R_MergePixels( source + ( f >> 16 ),
+				(( f + fstep - 1 ) >> 16 ) - ( f >> 16 ) + 1, rows, pic->width, transparent ) : source[f >> 16];
+""",
         anchor: """	if( texnum == tr.whiteTexture && !pic->alpha_pixels && pic->pixels[0] &&
 		vid.rendermode == kRenderTransTexture && x + vid.offset2d[0] == 0 &&
 		y + vid.offset2d[1] == 0 && w == vid.width && h == vid.height &&
@@ -2299,6 +2321,181 @@ def fast_screen_fade(source, output):
 generic:
 """ + anchor,
     })
+
+
+def subpixel_triangles(source, output, header):
+    # Quake's rasterizer puts every corner of a model on a whole pixel. In a picture of 256x150 that bends gun
+    # barrels and makes models crawl. Keep 1/16 pixel, and draw a pixel when its centre is inside the triangle.
+    adapt(header, header, {
+        "\tint   u, v, s, t;\n\tint   l;\n": "\tint   u, v, s, t;\n\tshort su, sv; // u and v in 1/16 pixel, inside the view\n\tint   l;\n",
+    })
+    adapt(source / "r_trialias.c", output / "r_trialias.c", {
+        "\tfv->u = ( x * aliasxscale * zi ) + aliasxcenter;\n\tfv->v = ( y * aliasyscale * zi ) + aliasycenter;\n": """\
+	const float u = ( x * aliasxscale * zi ) + aliasxcenter;
+	const float v = ( y * aliasyscale * zi ) + aliasycenter;
+
+	fv->u = u;
+	fv->v = v;
+	fv->su = bound( RI.aliasvrect.x, u, RI.aliasvrectright ) * 16.0f;
+	fv->sv = bound( RI.aliasvrect.y, v, RI.aliasvrectbottom ) * 16.0f;
+""",
+    })
+    adapt(source / "r_aclip.c", output / "r_aclip.c", {
+        "\t\t\tout[k].flags = 0;\n": "\t\t\tout[k].flags = 0;\n\t\t\tout[k].su = bound( RI.aliasvrect.x, out[k].u, RI.aliasvrectright ) * 16;\n"
+            "\t\t\tout[k].sv = bound( RI.aliasvrect.y, out[k].v, RI.aliasvrectbottom ) * 16;\n",
+    })
+    triapi = output / "r_triapi.c"
+    adapt(triapi, triapi, {
+        "\tfv->v = (int)floorf( y + 0.5f );\n": "\tfv->v = (int)floorf( y + 0.5f );\n"
+            "\tfv->su = bound( 0, fv->u, vid.width ) * 16;\n\tfv->sv = bound( 0, fv->v, vid.height ) * 16;\n",
+        "const int dv0_ab = fa->u - fb->u, dv1_ab = fa->v - fb->v;": "const int dv0_ab = fa->su - fb->su, dv1_ab = fa->sv - fb->sv;",
+        "const int dv0_ac = fa->u - fc->u, dv1_ac = fa->v - fc->v;": "const int dv0_ac = fa->su - fc->su, dv1_ac = fa->sv - fc->sv;",
+    })
+    poly = output / "r_polyse.c"
+    text = poly.read_text(encoding="utf-8")
+
+    def cut(begin, end, replacement):
+        nonlocal text
+        first = text.index(begin)
+        last = text.index(end, first)
+        if text.count(begin) != 1:
+            raise ValueError(f"Unexpected triangle rasterizer: {begin}")
+        text = text[:first] + replacement + text[last:]
+
+    cut("typedef struct\n{\n\tint isflattop;", "aliastriangleparms_t aliastriangleparms;", "")
+    cut("static int r_p0[6]", "static int a_sstepxfrac", "")
+    cut("static int r_sstepx, r_tstepx", "static int d_aspancount", "static int r_zistepx;\n")
+    cut("static spanpackage_t *d_pedgespanpackage;", "static pixel_t *skinend;",
+        "static int    ubasestep, errorterm, erroradjustup, erroradjustdown;\n\n")
+    cut("static void R_PolysetStub(", "static inline qboolean R_DrawCheckBounds(", """\
+// One value over the triangle: at its first corner, and its steps per pixel.
+typedef struct
+{
+	float start, stepx, stepy;
+	int   least, most;
+} gradient_t;
+
+static void R_SetupGradient( gradient_t *g, int a, int b, int c, const float edge[4] )
+{
+	const float ab = b - a, ac = c - a;
+
+	g->start = a;
+	g->stepx = ab * edge[3] - ac * edge[1];
+	g->stepy = ac * edge[0] - ab * edge[2];
+	g->least = Q_min( a, Q_min( b, c ));
+	g->most = Q_max( a, Q_max( b, c ));
+}
+
+// Rounding must not leave the range of the corners: the next texel or shade can be another texture or color.
+static inline int R_GradientAt( const gradient_t *g, float x, float y )
+{
+	const int value = g->start + g->stepx * x + g->stepy * y;
+
+	return bound( g->least, value, g->most );
+}
+
+/*
+================
+R_DrawTriangle
+================
+*/
+void R_DrawTriangle( void )
+{
+	static spanpackage_t spans[DPS_MAXSPANS];
+	const finalvert_t    *a = aliastriangleparms.a, *b = aliastriangleparms.b, *c = aliastriangleparms.c;
+	const int            abx = b->su - a->su, aby = b->sv - a->sv, acx = c->su - a->su, acy = c->sv - a->sv;
+	const int            area = abx * acy - acx * aby;
+
+	if( area <= 0 )
+		return;
+
+	// top to bottom
+	const finalvert_t *top = a, *middle = b, *bottom = c;
+	const finalvert_t *swap;
+
+	if( middle->sv < top->sv ) swap = top, top = middle, middle = swap;
+	if( bottom->sv < top->sv ) swap = top, top = bottom, bottom = swap;
+	if( bottom->sv < middle->sv ) swap = middle, middle = bottom, bottom = swap;
+
+	const int first = ( top->sv + 15 ) >> 4, turn = ( middle->sv + 15 ) >> 4, end = ( bottom->sv + 15 ) >> 4;
+	const int left = ( Q_min( a->su, Q_min( b->su, c->su )) + 15 ) >> 4;
+	const int right = ( Q_max( a->su, Q_max( b->su, c->su )) + 15 ) >> 4;
+
+	if( first >= end || left >= right )
+		return; // between the pixel centres
+
+	const float scale = 16.0f / area;
+	const float edge[4] = { abx * scale, aby * scale, acx * scale, acy * scale };
+	gradient_t  s, t, light, zi;
+
+	R_SetupGradient( &s, a->s, b->s, c->s, edge );
+	R_SetupGradient( &t, a->t, b->t, c->t, edge );
+	R_SetupGradient( &light, a->l, b->l, c->l, edge );
+	R_SetupGradient( &zi, a->zi, b->zi, c->zi, edge );
+
+	const int sstep = s.stepx, tstep = t.stepx;
+
+	r_lstepx = light.stepx;
+	r_zistepx = zi.stepx;
+	a_sstepxfrac = sstep & 0xFFFF;
+	a_tstepxfrac = tstep & 0xFFFF;
+	a_ststepxwhole = r_affinetridesc.skinwidth * ( tstep >> 16 ) + ( sstep >> 16 );
+	skinend = (pixel_t *)r_affinetridesc.pskin + r_affinetridesc.skinwidth * r_affinetridesc.skinheight;
+
+	// Edges in 16.16, always from their upper end: triangles that share one agree on every pixel.
+	const float slope = (float)( bottom->su - top->su ) / ( bottom->sv - top->sv );
+	int         longx = ( top->su + slope * (( first << 4 ) - top->sv )) * 4096.0f;
+	const int   longstep = slope * 65536.0f;
+	const int   side = ( middle->su - top->su ) * ( bottom->sv - top->sv ) - ( bottom->su - top->su ) * ( middle->sv - top->sv );
+	int         shortx = 0, shortstep = 0;
+
+	spanpackage_t *span = a_spans = spans;
+
+	for( int y = first; y < end; y++ )
+	{
+		if( y == first || y == turn )
+		{
+			const finalvert_t *from = y < turn ? top : middle, *to = y < turn ? middle : bottom;
+			const float       lean = (float)( to->su - from->su ) / ( to->sv - from->sv );
+
+			shortx = ( from->su + lean * (( y << 4 ) - from->sv )) * 4096.0f;
+			shortstep = lean * 65536.0f;
+		}
+
+		const int x0 = Q_max( left, (( side > 0 ? longx : shortx ) + 0xFFFF ) >> 16 );
+		const int x1 = Q_min( right, (( side > 0 ? shortx : longx ) + 0xFFFF ) >> 16 );
+
+		longx += longstep;
+		shortx += shortstep;
+		if( x0 >= x1 )
+			continue;
+
+		const float dx = x0 - a->su * ( 1.0f / 16.0f ), dy = y - a->sv * ( 1.0f / 16.0f );
+		const int   sat = R_GradientAt( &s, dx, dy ), tat = R_GradientAt( &t, dx, dy );
+
+		span->pdest = (pixel_t *)d_viewbuffer + y * r_screenwidth + x0;
+		span->pz = d_pzbuffer + y * d_zwidth + x0;
+		span->count = x0 - x1;
+		span->ptex = (pixel_t *)r_affinetridesc.pskin + ( sat >> 16 ) + ( tat >> 16 ) * r_affinetridesc.skinwidth;
+		span->sfrac = sat & 0xFFFF;
+		span->tfrac = tat & 0xFFFF;
+		span->light = R_GradientAt( &light, dx, dy );
+		span->zi = R_GradientAt( &zi, dx, dy );
+		span++;
+	}
+
+	if( span == spans )
+		return;
+	span->count = -999999; // mark end of the spanpackages
+
+	// The span functions can follow a right edge; these spans have their full width in count.
+	d_aspancount = d_countextrastep = ubasestep = erroradjustup = erroradjustdown = 0;
+	errorterm = -1;
+	( *d_pdrawspans )( spans );
+}
+
+""")
+    poly.write_text(text, encoding="utf-8")
 
 
 def move_hot_code_to_iram(source, output):
@@ -2385,6 +2582,7 @@ def main():
         single_precision_rounding(root / "ref/soft", output)
         clip_brush_faces(output)
         defer_studio_attributes(output)
+        subpixel_triangles(root / "ref/soft", output, compact_header)
         occlude_studio_models(output)
         studio_light_table(output)
         parallel_studio_vertices(output)
@@ -2417,7 +2615,7 @@ def main():
                 if source.name in {
                     "r_main.c", "r_glblit.c", "r_image.c", "r_edge.c", "r_polyse.c",
                     "r_bsp.c", "r_context.c", "r_triapi.c", "r_studio.c", "r_surf.c", "r_rast.c",
-                    "r_scan.c", "r_draw.c",
+                    "r_scan.c", "r_draw.c", "r_aclip.c", "r_trialias.c",
                 }:
                     source = output / source.name
             elif args.compact and source.name == "ref_image.c":

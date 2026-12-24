@@ -57,6 +57,172 @@ index b0af818..833ad6e 100644
  if(HAVE_STRLCPY)
  	add_definitions(-DHAVE_STRLCPY)
  else()
+diff --git a/cl_dll/StudioModelRenderer.cpp b/cl_dll/StudioModelRenderer.cpp
+index 69fdf44..9a7b0c3 100644
+--- a/cl_dll/StudioModelRenderer.cpp
++++ b/cl_dll/StudioModelRenderer.cpp
+@@ -51,7 +51,7 @@ void CStudioModelRenderer::Init(void)
+ 	m_pCvarHiModels = IEngineStudio.GetCvar("cl_himodels");
+ 	m_pCvarDeveloper = IEngineStudio.GetCvar("developer");
+ 	m_pCvarDrawEntities = IEngineStudio.GetCvar("r_drawentities");
+-	m_pCvarShadows = CVAR_CREATE("cl_shadows", "1", FCVAR_ARCHIVE );
++	m_pCvarShadows = CVAR_CREATE("cl_shadows", "0", FCVAR_ARCHIVE );
+ #ifndef NDEBUG
+ 	m_pCvarDebug = CVAR_CREATE( "r_smr_debug", "0", 0 );
+ #endif
+diff --git a/cl_dll/ammo.cpp b/cl_dll/ammo.cpp
+index 0dd4503..71e6987 100644
+--- a/cl_dll/ammo.cpp
++++ b/cl_dll/ammo.cpp
+@@ -1774,6 +1774,8 @@ void CHudAmmo::CalculateCrosshairSize()
+ 			else
+ 				m_iCrosshairScaleBase = 640;
+ 		}
++		else
++			m_iCrosshairScaleBase = 400; // larger than on a PC: these pictures have few pixels
+ 		break;
+ 	case 1:
+ 		m_iCrosshairScaleBase = 1024;
+diff --git a/cl_dll/hud/scoreboard.cpp b/cl_dll/hud/scoreboard.cpp
+index 598f8ea..f5ff68b 100644
+--- a/cl_dll/hud/scoreboard.cpp
++++ b/cl_dll/hud/scoreboard.cpp
+@@ -45,6 +45,13 @@ int g_iTeamNumber;
+ int xstart, xend;
+ int ystart, yend;
+ 
++// The usual table leaves a HUD this narrow with eight lines and no room for names. There it takes the whole width,
++// has less empty space and leaves out health and money.
++static bool IsNarrow()
++{
++	return ScreenWidth < 640;
++}
++
+ static void GetSafeAreaInsets( float insets[4] )
+ {
+ 	insets[0] = insets[1] = insets[2] = insets[3] = 0.0f;
+@@ -230,6 +237,17 @@ int CHudScoreboard :: Draw( float flTime )
+ 		xend       = ScreenWidth - xstart;
+ 		ystart     = 90;
+ 		yend       = ScreenHeight - ystart;
++		if( IsNarrow() )
++		{
++			int players = 0;
++			for( int i = 1; i < MAX_PLAYERS; i++ )
++				players += g_PlayerExtraInfo[i].teamname[0] != 0;
++
++			xstart = ystart = 4;
++			xend = ScreenWidth - xstart;
++			// above the health and ammo, or over them if the players need it
++			yend = ScreenHeight - ( players > 10 ? ystart : 1.5 * gHUD.m_iFontHeight + ystart );
++		}
+ 		m_colors.r = 0;
+ 		m_colors.g = 0;
+ 		m_colors.b = 0;
+@@ -277,8 +295,12 @@ int CHudScoreboard :: DrawScoreboard( float fTime )
+ 	g_Columns[COL_HP] = Column( g_Columns[COL_MONEY].end - 10, Localize( "#Cstrike_HEALTH" ) );
+ 	g_Columns[COL_HP].end = min( g_Columns[COL_HP].end, g_Columns[COL_HP].start - DrawUtils::HudStringLen( "999999" ) );
+ 
++	if( IsNarrow() ) // nothing fits between equal ends, so these two stay empty
++		g_Columns[COL_MONEY].start = g_Columns[COL_MONEY].end = g_Columns[COL_HP].start = g_Columns[COL_HP].end = g_Columns[COL_KILLS].end;
++
+ 	g_Columns[COL_ATTRIB] = Column( g_Columns[COL_HP].end - 10 );
+-	g_Columns[COL_ATTRIB].end = g_Columns[COL_ATTRIB].start - DrawUtils::HudStringLen( "#Cstrike_DEFUSE_KIT" );
++	g_Columns[COL_ATTRIB].end = g_Columns[COL_ATTRIB].start -
++		DrawUtils::HudStringLen( IsNarrow() ? Localize( "#Cstrike_DEFUSE_KIT" ) : "#Cstrike_DEFUSE_KIT" );
+ 
+ 	g_Columns[COL_NAME] = Column( xstart + 15, nullptr, false );
+ 	g_Columns[COL_NAME].end = g_Columns[COL_ATTRIB].end - 10;
+@@ -303,11 +325,11 @@ int CHudScoreboard :: DrawScoreboard( float fTime )
+ 	DrawUtils::DrawHudStringReverse( g_Columns[COL_DEATHS].start, ypos, g_Columns[COL_DEATHS].end, g_Columns[COL_DEATHS].name, 255, 140, 0 );
+ 	DrawUtils::DrawHudStringReverse( g_Columns[COL_PING].start, ypos, g_Columns[COL_PING].end, g_Columns[COL_PING].name, 255, 140, 0 );
+ 
+-	list_slot += 2;
++	list_slot += IsNarrow() ? 1.4f : 2;
+ 	ypos = ystart + (list_slot * ROW_GAP);
+ 	FillRGBA( xstart, ypos, xend - xstart, 1, 255, 140, 0, 255);  // draw the separator line
+ 
+-	list_slot += 0.8;
++	list_slot += IsNarrow() ? 0.3f : 0.8f;
+ 
+ 	if ( gHUD.m_Teamplay )
+ 	{
+@@ -479,7 +501,7 @@ int CHudScoreboard :: DrawTeams( float list_slot )
+ 	}
+ 
+ 	// draw all the players who are not in a team
+-	list_slot += 4.0f;
++	list_slot += IsNarrow() ? 0.4f : 4.0f;
+ 	DrawPlayers( list_slot, 0, "" );
+ 
+ 	return 1;
+@@ -535,7 +557,7 @@ int CHudScoreboard :: DrawPlayers( float list_slot, int nameoffset, const char *
+ 			FillRGBABlend( xstart, ypos, xend - xstart, ROW_GAP, 255, 255, 255, 15 );
+ 		}
+ 
+-		DrawUtils::DrawHudString( g_Columns[COL_NAME].start + nameoffset, ypos, g_Columns[COL_NAME].start + 350, pl_info->name, r, g, b );
++		DrawUtils::DrawHudString( g_Columns[COL_NAME].start + nameoffset, ypos, IsNarrow() ? g_Columns[COL_NAME].end : g_Columns[COL_NAME].start + 350, pl_info->name, r, g, b );
+ 
+ 		if( cl_showplayerversion->value == 0.0f )
+ 		{
+@@ -605,7 +627,7 @@ int CHudScoreboard :: DrawPlayers( float list_slot, int nameoffset, const char *
+ 		list_slot++;
+ 	}
+ 
+-	list_slot += 2.0f;
++	list_slot += IsNarrow() ? 0.7f : 2.0f;
+ 
+ 	return list_slot;
+ }
+diff --git a/cl_dll/hud/timer.cpp b/cl_dll/hud/timer.cpp
+index 1b3e5c7..c65de63 100644
+--- a/cl_dll/hud/timer.cpp
++++ b/cl_dll/hud/timer.cpp
+@@ -109,12 +109,18 @@ int CHudTimer::Draw( float fTime )
+ 		x = DrawUtils::DrawHudNumber2(x, y, true, 2, minutes, r, g, b);
+ 
+ 	// Draw colon (":")
+-	FillRGBA(x + iColonWidth / 2, y + gHUD.m_iFontHeight / 4, 2, 2, r, g, b, 100);
+-	FillRGBA(x + iColonWidth / 2, y + gHUD.m_iFontHeight - gHUD.m_iFontHeight / 4, 2, 2, r, g, b, 100);
++	FillRGBA(x + iColonWidth / 2, y + gHUD.m_iFontHeight / 4, 3, 3, r, g, b, 255);
++	FillRGBA(x + iColonWidth / 2, y + gHUD.m_iFontHeight - gHUD.m_iFontHeight / 4, 3, 3, r, g, b, 255);
+ 	x += iColonWidth;
+ 
+ 	m_right = DrawUtils::DrawHudNumber2(x, y, true, 2, seconds, r, g, b);
+ 
++	// Hundredths, in the text font: digits of full size would reach the ammo.
++	float left = max( 0.0f, m_iTime + m_fStartTime - gHUD.m_flTime );
++	char hundredths[8];
++	snprintf( hundredths, sizeof( hundredths ), ".%02d", (int)( ( left - (int)left ) * 100 ) );
++	m_right = DrawUtils::DrawHudString( m_right + 1, y + gHUD.m_iFontHeight - gHUD.GetCharHeight(), ScreenWidth, hundredths, r, g, b );
++
+ 	return 1;
+ }
+ 
+diff --git a/cl_dll/menu.cpp b/cl_dll/menu.cpp
+index 6775e27..4daba48 100644
+--- a/cl_dll/menu.cpp
++++ b/cl_dll/menu.cpp
+@@ -110,6 +110,10 @@ int CHudMenu :: Draw( float flTime )
+ 
+ 	// center it
+ 	int y = (ScreenHeight/2) - ((nlc/2)*12) - 40; // make sure it is above the say text
++	// the longest menus need less space between the lines on a low HUD, and to start higher
++	const int border = 4, lines = nlc + 1;
++	const int step = max( gHUD.GetCharHeight(), min( 24, ( ScreenHeight - 2 * border ) / lines ) );
++	y = max( border, min( y, ScreenHeight - border - lines * step ) );
+ 	const int margin = 20;
+ 	int x = margin;
+ 
+@@ -117,7 +121,7 @@ int CHudMenu :: Draw( float flTime )
+ 	while ( i < MAX_MENU_STRING && g_szMenuString[i] != '\0' )
+ 	{
+ 		DrawUtils::DrawHudString( x, y, ScreenWidth - margin, g_szMenuString + i, 255, 255, 255 );
+-		y += 24;
++		y += step;
+ 
+ 		while ( i < MAX_MENU_STRING && g_szMenuString[i] != '\0' && g_szMenuString[i] != '\n' )
+ 			i++;
 diff --git a/cmake/LibraryNaming.cmake b/cmake/LibraryNaming.cmake
 index b1d8194..3d79c1b 100644
 --- a/cmake/LibraryNaming.cmake
