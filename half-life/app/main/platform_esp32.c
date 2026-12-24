@@ -134,6 +134,15 @@ void xash_mark_game_thread(void)
 // then models and sounds nobody uses, then models that were just used. Only the
 // game thread mixes and owns the sound and model caches. False: nothing left here.
 enum { FILE_CACHE, IDLE_MODELS, IDLE_SOUNDS, ANY_MODEL, RECLAIM_STEPS };
+static bool in_use_dropped;
+
+int xash_surface_cache_must_shrink(void)
+{
+    const bool result = in_use_dropped;
+    in_use_dropped = false;
+    return result;
+}
+
 static bool reclaim_for(size_t size, int step)
 {
     if (xTaskGetCurrentTaskHandle() != game_thread) return false;
@@ -150,6 +159,7 @@ static bool reclaim_for(size_t size, int step)
         return true;
     }
 #ifdef LAKESHARK_XASH_LCD7B
+    if (step == ANY_MODEL) in_use_dropped = true;
     return xash_model_cache_drop(step == IDLE_MODELS);
 #else
     return false;

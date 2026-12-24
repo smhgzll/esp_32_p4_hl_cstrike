@@ -203,6 +203,127 @@ static void Mod_DropP4Lump( dbspmodel_t *bmod, int number )
 	*data = NULL;
 }
 
+#if XASH_LOW_MEMORY >= 3
+// This lump is up to 4 MB in one piece, nearly all of it pixels that are read again when they are drawn
+// (Mod_CacheTexture). Read the table, the header of each texture, and the pixels that Mod_LoadTextureData needs at once.
+static qboolean Mod_ReadP4Textures( model_t *mod, dbspmodel_t *bmod, const dheader_t *header )
+{
+	const dlump_t *lump = &header->lumps[LUMP_TEXTURES];
+	const int size = lump->filelen;
+	int count = 0;
+
+	if( size < (int)sizeof( count ))
+		return true;
+
+	file_t *file = FS_Open( mod->name, "rb", false );
+	qboolean ok = file && FS_Seek( file, lump->fileofs, SEEK_SET ) >= 0 &&
+		FS_Read( file, &count, sizeof( count )) == sizeof( count ) &&
+		count <= ( size - (int)sizeof( count )) / (int)sizeof( int );
+
+	if( ok && count > 0 )
+	{
+		dmiptexlump_t *table = Mem_Malloc( mod->mempool, sizeof( int ) + count * sizeof( int ));
+		mip_t *mips;
+
+		table->nummiptex = count;
+		ok = FS_Read( file, table->dataofs, count * sizeof( int )) == count * (int)sizeof( int );
+		p4_miptex = Mem_Calloc( mod->mempool, count * ( sizeof( *p4_miptex ) + sizeof( *mips )));
+		mips = (mip_t *)( p4_miptex + count );
+		bmod->textures = table;
+
+		for( int i = 0; ok && i < count; i++ )
+		{
+			const int start = table->dataofs[i];
+			mip_t *mip = &mips[i];
+
+			if( start == -1 )
+				continue;
+			if( start < 0 || start > size - (int)sizeof( *mip ))
+			{
+				table->dataofs[i] = -1;
+				continue;
+			}
+
+			ok = FS_Seek( file, lump->fileofs + start, SEEK_SET ) >= 0 && FS_Read( file, mip, sizeof( *mip )) == sizeof( *mip );
+			p4_miptex[i] = (byte *)mip;
+
+			// the same cases as in Mod_LoadTextureData
+			if( !ok || (int)mip->offsets[0] <= 0 || !( Mod_LooksLikeWaterTexture( mip->name ) || !Q_strncmp( mip->name, "sky", 3 ) ||
+				( FBitSet( host.features, ENGINE_IMPROVED_LINETRACE ) && mip->name[0] == '{' )))
+				continue;
+
+			const uint64_t pixels = (uint64_t)mip->width * mip->height;
+			if( pixels > size || Mod_CalculateMipTexSize( mip, false ) > size - start )
+			{
+				table->dataofs[i] = -1;
+				continue;
+			}
+
+			const int bytes = Q_min( Mod_CalculateMipTexSize( mip, true ), size - start );
+			byte *data = Mem_Calloc( mod->mempool, Mod_CalculateMipTexSize( mip, true ));
+			memcpy( data, mip, sizeof( *mip ));
+			ok = FS_Read( file, data + sizeof( *mip ), bytes - sizeof( *mip )) == bytes - (int)sizeof( *mip );
+			p4_miptex[i] = data;
+		}
+	}
+
+	if( file )
+		FS_Close( file );
+	if( !ok )
+		Con_Printf( S_ERROR "Could not read the textures of %s\n", mod->name );
+	return ok;
+}
+
+static void Mod_DropP4Textures( dbspmodel_t *bmod )
+{
+	for( int i = 0; p4_miptex && i < bmod->textures->nummiptex; i++ )
+	{
+		// not the ones in the block of headers behind the table
+		if( p4_miptex[i] && p4_miptex[i] != (byte *)((mip_t *)( p4_miptex + bmod->textures->nummiptex ) + i ))
+			Mem_Free( p4_miptex[i] );
+	}
+	if( p4_miptex )
+		Mem_Free( p4_miptex );
+	p4_miptex = NULL;
+	Mod_DropP4Lump( bmod, LUMP_TEXTURES );
+}
+
+// Up to 2.5 MB in one piece as well, of which a third is kept. Convert it while reading.
+static qboolean Mod_ReadP4Lighting( model_t *mod, dbspmodel_t *bmod, const dheader_t *header )
+{
+	const dlump_t *lump = &header->lumps[LUMP_LIGHTING];
+
+	if( bmod->lightmap_samples != 3 || lump->filelen < 3 )
+		return Mod_ReadP4Lump( mod, bmod, header, LUMP_LIGHTING );
+
+	const size_t count = lump->filelen / 3;
+	file_t *file = FS_Open( mod->name, "rb", false );
+	qboolean ok = file && FS_Seek( file, lump->fileofs, SEEK_SET ) >= 0;
+	byte rgb[1536];
+
+	mod->lightdata = Mem_Malloc( mod->mempool, count );
+	for( size_t done = 0; ok && done < count; )
+	{
+		const size_t part = Q_min( count - done, sizeof( rgb ) / 3 );
+
+		ok = FS_Read( file, rgb, part * 3 ) == (fs_offset_t)( part * 3 );
+		if( ok )
+			Mod_LightBrightness( mod->lightdata + done, rgb, part );
+		done += part;
+	}
+
+	if( file )
+		FS_Close( file );
+	if( !ok )
+		Con_Printf( S_ERROR "Could not read the lighting of %s\n", mod->name );
+	return ok;
+}
+#else
+#define Mod_ReadP4Lighting( mod, bmod, header ) Mod_ReadP4Lump( mod, bmod, header, LUMP_LIGHTING )
+#define Mod_ReadP4Textures( mod, bmod, header ) Mod_ReadP4Lump( mod, bmod, header, LUMP_TEXTURES )
+#define Mod_DropP4Textures( bmod ) Mod_DropP4Lump( bmod, LUMP_TEXTURES )
+#endif
+
 """
 
 
@@ -248,6 +369,11 @@ def stream_brush(source):
                           "fs_offset_t bspx_header_offset = stream_world ? -1 : Mod_FindBSPX( mod_base, bufferlen );")
     source = replace_once(source, "Mod_LoadLump( mod_base, &srclumps[i], &worldstats[stat_index], flags, LOADLUMP_STANDARD, NULL, bmod );",
                           "Mod_LoadLumpInfo( mod_base, &srclumps[i], &worldstats[stat_index], flags, LOADLUMP_STANDARD, NULL, bmod, stream_world );")
+    source = replace_once(source, "static const byte *Mod_GetMipTexForTexture( dbspmodel_t *bmod, int i, mip_t *out )",
+                          "static byte **p4_miptex; // the headers, or whole textures, read by Mod_ReadP4Textures\n\n"
+                          "static const byte *Mod_GetMipTexForTexture( dbspmodel_t *bmod, int i, mip_t *out )")
+    source = replace_once(source, "const byte *raw = (byte *)bmod->textures + bmod->textures->dataofs[i];",
+                          "const byte *raw = p4_miptex ? p4_miptex[i] : (byte *)bmod->textures + bmod->textures->dataofs[i];")
     steps = (
         ("Entities", "ENTITIES"), ("Planes", "PLANES"), ("Submodels", "MODELS"),
         ("Vertexes", "VERTEXES"), ("Edges", "EDGES"), ("SurfEdges", "SURFEDGES"),
@@ -259,9 +385,13 @@ def stream_brush(source):
         call = f"\tMod_Load{stage}( mod, bmod );"
         invocation = call if stage != "Lighting" else "\tMod_LoadLighting( mod, bmod, stream_world );"
         block = f"\tif( stream_world && !Mod_ReadP4Lump( mod, bmod, header, LUMP_{lump} ))\n\t\treturn false;\n" + invocation
-        if stage != "Surfaces":
+        if stage == "Textures":
+            block = block.replace("Mod_ReadP4Lump( mod, bmod, header, LUMP_TEXTURES )", "Mod_ReadP4Textures( mod, bmod, header )")
+            block = "\tp4_miptex = NULL;\n" + block + "\n\tif( stream_world ) Mod_DropP4Textures( bmod );"
+        elif stage != "Surfaces":
             block += f"\n\tif( stream_world ) Mod_DropP4Lump( bmod, LUMP_{lump} );"
         if stage == "Lighting":
+            block = block.replace("Mod_ReadP4Lump( mod, bmod, header, LUMP_LIGHTING )", "Mod_ReadP4Lighting( mod, bmod, header )")
             block += "\n\tif( stream_world ) Mod_DropP4Lump( bmod, LUMP_FACES );"
         source = replace_once(source, call, block)
     source = replace_once(source, "static void Mod_LoadLighting( model_t *mod, dbspmodel_t *bmod )",

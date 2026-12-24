@@ -14,7 +14,11 @@ CONFIG_SPIRAM_SPEED_250M=y
 # Code and read-only data run from PSRAM: no flash stalls, and the caches stay on during flash writes.
 # The game modules live in their own partition so that they are not copied as well.
 CONFIG_SPIRAM_XIP_FROM_PSRAM=y
+# The engine's small blocks fill the internal RAM up to this reserve. Wi-Fi takes its packet buffers (up to 40 of
+# 1.5 KB, and larger ones for reading ahead) from it while the game runs, and aborts if there is none; so do USB
+# transfers and new tasks.
 CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=4096
+CONFIG_SPIRAM_MALLOC_RESERVE_INTERNAL=163840
 CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
 
 # The renderer and the network code keep core 1 busy for long stretches.

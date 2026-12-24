@@ -1,3 +1,46 @@
+diff --git a/common/com_model.h b/common/com_model.h
+index 4d4ad664..c06b1230 100644
+--- a/common/com_model.h
++++ b/common/com_model.h
+@@ -180,6 +180,20 @@ typedef struct mnode_s
+ #endif
+ } mnode_t;
+ 
++#if XASH_LOW_MEMORY >= 3
++typedef byte lightsample_t; // the brightness, the software renderer uses nothing else of the color
++#define LIGHTSAMPLE_R( lm ) ( *( lm ))
++#define LIGHTSAMPLE_G( lm ) ( *( lm ))
++#define LIGHTSAMPLE_B( lm ) ( *( lm ))
++#define LIGHTSAMPLE_SUM( lm ) ( *( lm ) * 3 )
++#else
++typedef color24 lightsample_t;
++#define LIGHTSAMPLE_R( lm ) (( lm )->r )
++#define LIGHTSAMPLE_G( lm ) (( lm )->g )
++#define LIGHTSAMPLE_B( lm ) (( lm )->b )
++#define LIGHTSAMPLE_SUM( lm ) (( lm )->r + ( lm )->g + ( lm )->b )
++#endif
++
+ typedef struct msurface_s	msurface_t;
+ typedef struct decal_s	decal_t;
+ 
+@@ -294,7 +308,7 @@ struct msurface_s
+ 	int		cached_light[MAXLIGHTMAPS];	// values currently used in lightmap
+ 	mextrasurf_t	*info;		// pointer to surface extradata (was cached_dlight)
+ 
+-	color24		*samples;		// note: this is the actual lightmap data for this surface
++	lightsample_t	*samples;		// note: this is the actual lightmap data for this surface
+ 	decal_t		*pdecals;
+ 
+ #ifdef SUPPORT_HL25_EXTENDED_STRUCTS
+@@ -394,7 +408,7 @@ typedef struct model_s
+ 
+ 	byte		*visdata;
+ 
+-	color24		*lightdata;
++	lightsample_t	*lightdata;
+ 	char		*entities;
+ //
+ // additional model data
 diff --git a/common/lightstyle.h b/common/lightstyle.h
 index a695e981..794f1a62 100644
 --- a/common/lightstyle.h
@@ -59,10 +102,22 @@ index 7ad7ac36..e92d3b94 100644
  
  	MSG_Init( &msg, __func__, buffer, len );
 diff --git a/engine/client/cl_main.c b/engine/client/cl_main.c
-index aafe2567..f5b7916e 100644
+index aafe2567..7c097857 100644
 --- a/engine/client/cl_main.c
 +++ b/engine/client/cl_main.c
-@@ -97,7 +97,13 @@ static CVAR_DEFINE_AUTO( topcolor, "0", FCVAR_USERINFO|FCVAR_ARCHIVE|FCVAR_FILTE
+@@ -32,7 +32,11 @@ GNU General Public License for more details.
+ CVAR_DEFINE_AUTO( showpause, "1", 0, "show pause logo when paused" );
+ CVAR_DEFINE_AUTO( mp_decals, "300", FCVAR_ARCHIVE, "decals limit in multiplayer" );
+ static CVAR_DEFINE_AUTO( dev_overview, "0", 0, "draw level in overview-mode" );
++#if LAKESHARK_XASH_LCD7B // Wi-Fi loses packets, and joining needs two answers
++static CVAR_DEFINE_AUTO( cl_resend, "3.0", 0, "time to resend connect" );
++#else
+ static CVAR_DEFINE_AUTO( cl_resend, "6.0", 0, "time to resend connect" );
++#endif
+ CVAR_DEFINE( cl_allow_download, "cl_allowdownload", "1", FCVAR_ARCHIVE, "allow to downloading resources from the server" );
+ static CVAR_DEFINE( cl_allow_upload, "cl_allowupload", "1", FCVAR_ARCHIVE, "allow to uploading resources to the server" );
+ CVAR_DEFINE_AUTO( cl_download_ingame, "1", FCVAR_ARCHIVE, "allow to downloading resources while client is active" );
+@@ -97,7 +101,13 @@ static CVAR_DEFINE_AUTO( topcolor, "0", FCVAR_USERINFO|FCVAR_ARCHIVE|FCVAR_FILTE
  static CVAR_DEFINE_AUTO( bottomcolor, "0", FCVAR_USERINFO|FCVAR_ARCHIVE|FCVAR_FILTERABLE, "player bottom color" );
  CVAR_DEFINE_AUTO( rate, "25000", FCVAR_USERINFO|FCVAR_ARCHIVE|FCVAR_FILTERABLE, "player network rate" );
  
@@ -76,7 +131,7 @@ index aafe2567..f5b7916e 100644
  static CVAR_DEFINE_AUTO( cl_advertise_engine_in_name, "1", FCVAR_ARCHIVE|FCVAR_PRIVILEGED, "add [Xash3D] to the nickname when connecting to GoldSrc servers" );
  static CVAR_DEFINE_AUTO( cl_log_outofband, "0", FCVAR_ARCHIVE, "log out of band messages, can be useful for server admins and for engine debugging" );
  static CVAR_DEFINE_AUTO( cl_autorecord, "0", 0, "automatically start recording a demo after joining the server" );
-@@ -1188,7 +1194,9 @@ static void CL_WriteSteamTicket( sizebuf_t *send )
+@@ -1188,7 +1198,9 @@ static void CL_WriteSteamTicket( sizebuf_t *send )
  	char buf[768] = { 0 }; // setti and steamemu return 768
  	int i = sizeof( buf );
  
@@ -86,7 +141,7 @@ index aafe2567..f5b7916e 100644
  	{
  		MSG_WriteBytes( send, buf, 512 ); // specifically 512 bytes of zeros
  		return;
-@@ -1256,6 +1264,44 @@ void CL_SendGoldSrcConnectPacket( connprotocol_t proto, netadr_t adr, int challe
+@@ -1256,6 +1268,44 @@ void CL_SendGoldSrcConnectPacket( connprotocol_t proto, netadr_t adr, int challe
  	Con_Printf( "Trying to connect with GoldSrc %i protocol\n", gs_proto );
  }
  
@@ -131,7 +186,7 @@ index aafe2567..f5b7916e 100644
  /*
  =======================
  CL_SendConnectPacket
-@@ -1313,6 +1359,14 @@ static void CL_SendConnectPacket( connprotocol_t proto, int challenge )
+@@ -1313,6 +1363,14 @@ static void CL_SendConnectPacket( connprotocol_t proto, int challenge )
  			}
  		}
  
@@ -146,7 +201,7 @@ index aafe2567..f5b7916e 100644
  		CL_SendGoldSrcConnectPacket( proto, adr, challenge, NULL, 0 );
  	}
  	else
-@@ -1434,6 +1488,11 @@ static void CL_CheckForResend( void )
+@@ -1434,6 +1492,11 @@ static void CL_CheckForResend( void )
  	if( cls.demoplayback || cls.state != ca_connecting )
  		return;
  
@@ -158,7 +213,7 @@ index aafe2567..f5b7916e 100644
  	if( cl_resend.value < CL_MIN_RESEND_TIME )
  		Cvar_DirectSetValue( &cl_resend, CL_MIN_RESEND_TIME );
  	else if( cl_resend.value > CL_MAX_RESEND_TIME )
-@@ -1482,6 +1541,9 @@ static void CL_CheckForResend( void )
+@@ -1482,6 +1545,9 @@ static void CL_CheckForResend( void )
  		{
  			Con_DPrintf( S_ERROR "%s: couldn't connect\n", __func__ );
  			CL_Disconnect();
@@ -168,7 +223,7 @@ index aafe2567..f5b7916e 100644
  			return;
  		}
  
-@@ -1507,6 +1569,13 @@ static void CL_CheckForResend( void )
+@@ -1507,6 +1573,13 @@ static void CL_CheckForResend( void )
  		Con_Printf( "Connecting to %s... (retry #%i)\n", cls.servername, cls.connect_retry );
  		CL_SendGetChallenge( adr );
  	}
@@ -182,7 +237,23 @@ index aafe2567..f5b7916e 100644
  }
  
  static qboolean CL_StringToProtocol( const char *s, connprotocol_t *proto )
-@@ -1882,6 +1951,10 @@ void CL_Crashed( void )
+@@ -1662,6 +1735,15 @@ void CL_ClearState( void )
+ 	PM_ClearPhysEnts( clgame.pmove );
+ 	NetAPI_CancelAllRequests();
+ 
++#if XASH_LOW_MEMORY >= 3
++	// pictures of bullet holes and blood, loaded when they first appear. They stayed for good, spread over the memory
++	for( int i = 0; i < MAX_DECALS; i++ )
++	{
++		if( cl.decal_index[i] > 0 )
++			ref.dllFuncs.GL_FreeTexture( cl.decal_index[i] );
++	}
++#endif
++
+ 	// wipe the entire cl structure
+ 	memset( &cl, 0, sizeof( cl ));
+ 	MSG_Clear( &cls.netchan.message );
+@@ -1882,6 +1964,10 @@ void CL_Crashed( void )
  	Host_WriteConfig();	// write config
  }
  
@@ -193,7 +264,7 @@ index aafe2567..f5b7916e 100644
  /*
  =================
  CL_LocalServers_f
-@@ -1891,6 +1964,9 @@ static void CL_LocalServers_f( void )
+@@ -1891,6 +1977,9 @@ static void CL_LocalServers_f( void )
  {
  	Con_Printf( "Scanning for servers on the local network area...\n" );
  	NET_Config( true, true ); // allow remote
@@ -203,7 +274,7 @@ index aafe2567..f5b7916e 100644
  
  	for( int i = 0; i < 10; i++ )
  	{
-@@ -1901,6 +1977,10 @@ static void CL_LocalServers_f( void )
+@@ -1901,6 +1990,10 @@ static void CL_LocalServers_f( void )
  
  		NET_NetadrSetType( &adr, NA_BROADCAST );
  		Netchan_OutOfBandPrint( NS_CLIENT, adr, A2A_INFO" %i", PROTOCOL_VERSION );
@@ -214,7 +285,7 @@ index aafe2567..f5b7916e 100644
  
  		NET_NetadrSetType( &adr, NA_MULTICAST_IP6 );
  		Netchan_OutOfBandPrint( NS_CLIENT, adr, A2A_INFO" %i", PROTOCOL_VERSION );
-@@ -2306,6 +2386,16 @@ static void CL_ServerQueryChallenge( netadr_t from, int challenge )
+@@ -2306,6 +2399,16 @@ static void CL_ServerQueryChallenge( netadr_t from, int challenge )
  		CL_SendGoldSrcQuery( from, NETAPI_REQUEST_DETAILS, challenge );
  		return;
  	}
@@ -231,7 +302,7 @@ index aafe2567..f5b7916e 100644
  }
  
  /*
-@@ -2694,7 +2784,7 @@ qboolean CL_IsFromConnectingServer( netadr_t from )
+@@ -2694,7 +2797,7 @@ qboolean CL_IsFromConnectingServer( netadr_t from )
  
  static void CL_HandleTestPacket( netadr_t from, sizebuf_t *msg )
  {
@@ -240,7 +311,7 @@ index aafe2567..f5b7916e 100644
  	dword	crcValue;
  	int	realsize;
  	dword	crcValue2 = 0;
-@@ -2726,7 +2816,7 @@ static void CL_HandleTestPacket( netadr_t from, sizebuf_t *msg )
+@@ -2726,7 +2829,7 @@ static void CL_HandleTestPacket( netadr_t from, sizebuf_t *msg )
  	}
  
  	// reading test buffer
@@ -249,7 +320,7 @@ index aafe2567..f5b7916e 100644
  
  	// procssing the CRC
  	CRC32_ProcessBuffer( &crcValue2, recv_buf, realsize );
-@@ -2946,7 +3036,11 @@ static void CL_ErrorMsg( const char *c, const char *args, netadr_t from, sizebuf
+@@ -2946,7 +3049,11 @@ static void CL_ErrorMsg( const char *c, const char *args, netadr_t from, sizebuf
  	else if( c[0] == S2C_GOLDSRC_REJECT_BADPASSWORD )
  	{
  		if( !Q_strnicmp( &c[1], "BADPASSWORD", 11 ))
@@ -262,7 +333,7 @@ index aafe2567..f5b7916e 100644
  		else
  			Q_snprintf( formatted_msg, sizeof( formatted_msg ), "^3Server message^7\n%s", args + 1 );
  	}
-@@ -3358,7 +3452,18 @@ static void CL_ReadPackets( void )
+@@ -3358,11 +3465,31 @@ static void CL_ReadPackets( void )
  		if( host.realtime - cls.netchan.last_received > cl_timeout.value )
  		{
  			Con_Printf( "\nServer connection timed out.\n" );
@@ -280,8 +351,22 @@ index aafe2567..f5b7916e 100644
 +#endif
  			return;
  		}
++#if LAKESHARK_XASH_LCD7B
++		// Valve's server changed the map, and its "reconnect" was lost. It believes that it arrived if another reliable
++		// message was on its way, never repeats it, and from then on only sends empty packets.
++		if( cls.state == ca_active && cl.time_received != 0.0 && cls.netchan.last_received - cl.time_received > 3.0 )
++		{
++			cl.time_received = 0.0;
++			Con_Printf( "The server left this map without us.\n" );
++			Cbuf_AddText( "reconnect\n" );
++		}
++#endif
  	}
-@@ -3547,10 +3652,10 @@ void CL_ProcessFile( qboolean successfully_received, const char *filename )
+-
+ }
+ 
+ /*
+@@ -3547,10 +3674,10 @@ void CL_ProcessFile( qboolean successfully_received, const char *filename )
  
  		if( cl.resourcesneeded.pNext == &cl.resourcesneeded )
  		{
@@ -294,7 +379,7 @@ index aafe2567..f5b7916e 100644
  
  			if( CL_PrecacheResources( ))
  				CL_RegisterResources( &msg, cls.net_protocol );
-@@ -3935,6 +4040,9 @@ static void CL_InitLocal( void )
+@@ -3935,6 +4062,9 @@ static void CL_InitLocal( void )
  	cl.resourcesonhand.pNext = cl.resourcesonhand.pPrev = &cl.resourcesonhand;
  
  	Cvar_RegisterVariable( &cl_ticket_generator );
@@ -450,10 +535,20 @@ index 4231e902..225fbeb9 100644
  		if( fabs( val1 - val2 ) > STYLE_LERPING_THRESHOLD )
  		{
 diff --git a/engine/client/client.h b/engine/client/client.h
-index 1df2cf33..2b7781b1 100644
+index 1df2cf33..e344e47d 100644
 --- a/engine/client/client.h
 +++ b/engine/client/client.h
-@@ -1099,6 +1099,9 @@ static inline qboolean CL_IsPlayerIndex( int idx )
+@@ -205,6 +205,9 @@ typedef struct
+ 	int		delta_sequence;		// acknowledged sequence number
+ 
+ 	double		mtime[2];			// the timestamp of the last two messages
++#if LAKESHARK_XASH_LCD7B
++	double		time_received;	// host.realtime of the last svc_time
++#endif
+ 	float		lerpFrac;
+ 
+ 	int		last_command_ack;
+@@ -1099,6 +1102,9 @@ static inline qboolean CL_IsPlayerIndex( int idx )
  remap_info_t *CL_GetRemapInfoForEntity( cl_entity_t *e );
  qboolean CL_EntitySetRemapColors( cl_entity_t *e, model_t *mod, int top, int bottom );
  void CL_ClearAllRemaps( void );
@@ -565,10 +660,20 @@ index 82f733b2..2dd5c914 100644
  
  	// compare keys list with current keyword
 diff --git a/engine/client/parse/cl_parse.c b/engine/client/parse/cl_parse.c
-index 930c19bd..cc377c13 100644
+index 930c19bd..0f8dff13 100644
 --- a/engine/client/parse/cl_parse.c
 +++ b/engine/client/parse/cl_parse.c
-@@ -393,11 +393,11 @@ qboolean CL_RequestMissingResources( void )
+@@ -131,6 +131,9 @@ void CL_ParseServerTime( sizebuf_t *msg, connprotocol_t proto )
+ {
+ 	cl.mtime[1] = cl.mtime[0];
+ 	cl.mtime[0] = MSG_ReadFloat( msg );
++#if LAKESHARK_XASH_LCD7B
++	cl.time_received = host.realtime;
++#endif
+ 
+ 	if( proto == PROTO_QUAKE )
+ 		return; // don't mess the time
+@@ -393,11 +396,11 @@ qboolean CL_RequestMissingResources( void )
  
  void CL_BatchResourceRequest( qboolean initialize )
  {
@@ -582,7 +687,7 @@ index 930c19bd..cc377c13 100644
  
  	// client resources is not precached by server
  	if( initialize ) CL_AddClientResources();
-@@ -700,10 +700,10 @@ CL_ParseResourceRequest
+@@ -700,10 +703,10 @@ CL_ParseResourceRequest
  */
  void CL_SendResourceList( const resource_t *list, int count )
  {
@@ -595,7 +700,33 @@ index 930c19bd..cc377c13 100644
  	MSG_BeginClientCmd( &sbuf, clc_resourcelist );
  	MSG_WriteShort( &sbuf, count );
  
-@@ -2140,7 +2140,11 @@ static void CL_ParseCvarValue( sizebuf_t *msg, const qboolean ext, const connpro
+@@ -901,6 +904,25 @@ static void CL_ParseServerData( sizebuf_t *msg, connprotocol_t proto )
+ 	}
+ 
+ 	Q_snprintf( mapfile, sizeof( mapfile ), "maps/%s.bsp", clgame.mapname );
++
++#if XASH_LOW_MEMORY >= 3
++	// The old map, its models and its sounds used to stay until the new map was read. There is no room for both,
++	// and what lay between them split the memory: after some changes a large map didn't fit any more
++	if( !SV_Active( ) && !cl.worldmodel )
++	{
++		void xash_trim_pcm_cache( size_t required );
++		int count;
++
++		if( Q_stricmp( Mod_CacheModels( &count )->name, mapfile ))
++		{
++			Mod_FreeAll();
++			xash_trim_pcm_cache( SIZE_MAX );
++			CL_FreeTempEnts();
++			CL_InitTempEnts();
++		}
++	}
++#endif
++
+ 	if( CRC32_MapFile( &cl.worldmapCRC, mapfile, cl.maxclients > 1 ))
+ 	{
+ 		// validate map checksum
+@@ -2140,7 +2162,11 @@ static void CL_ParseCvarValue( sizebuf_t *msg, const qboolean ext, const connpro
  	if( proto == PROTO_GOLDSRC_STEAM )
  	{
  		if( !Q_stricmp( cvarName, "sv_version" ))
@@ -852,7 +983,7 @@ index f5e048e5..a95b199c 100644
  				Con_Reportf( S_ERROR "Header too big, the size is %d\n", curfile->header_size );
  				HTTP_FreeFile( curfile, true );
 diff --git a/engine/common/mod_bmodel.c b/engine/common/mod_bmodel.c
-index bf759907..09ba8ab8 100644
+index bf759907..3ec2a1c4 100644
 --- a/engine/common/mod_bmodel.c
 +++ b/engine/common/mod_bmodel.c
 @@ -661,6 +661,27 @@ static int Mod_LoadTextureFromWadList( wadentry_t *list, int count, const char *
@@ -921,7 +1052,7 @@ index bf759907..09ba8ab8 100644
  	VectorAverage( surf->info->mins, surf->info->maxs, surf->info->origin );
  }
 +#endif
-+
+ 
 +#if XASH_LOW_MEMORY >= 3
 +/*
 +=================
@@ -951,7 +1082,7 @@ index bf759907..09ba8ab8 100644
 +		VectorSubtract( v1, v0, along );
 +		CrossProduct( normal, along, out );
 +		VectorSubtract( point, v0, delta );
- 
++
 +		// the distance times the length of out
 +		const float distance = DotProduct( delta, out );
 +		if( distance > 0 && distance * distance > epsilon * epsilon * DotProduct( out, out ))
@@ -992,7 +1123,7 @@ index bf759907..09ba8ab8 100644
 +		{
 +			Q_snprintf( texpath, sizeof( texpath ), "#%s:%s.mip", loadstat.name, mipTex.name );
 +			texture->gl_texturenum = Mod_CacheTexture( texpath, mipTex.width, mipTex.height,
-+				mipRaw - (const byte *)bmod->textures, Mod_CalculateMipTexSize( &mipTex, usesCustomPalette ), iswater );
++				bmod->textures->dataofs[textureIndex], Mod_CalculateMipTexSize( &mipTex, usesCustomPalette ), iswater );
 +		}
 +	}
 +#endif
@@ -1023,7 +1154,51 @@ index bf759907..09ba8ab8 100644
  
  		// grab the second sample to detect colored lighting
  		if( test_lightsize > 0 && lightofs != -1 )
-@@ -3991,6 +4081,7 @@ static void Mod_LoadLighting( model_t *mod, dbspmodel_t *bmod )
+@@ -3915,6 +4005,14 @@ static void Mod_LoadShadowmap( model_t *mod, dbspmodel_t *bmod )
+ 	memcpy( bmod->shadowdata_out, bmod->shadowdata, bmod->shadowdatasize );
+ }
+ 
++#if XASH_LOW_MEMORY >= 3
++static void Mod_LightBrightness( byte *out, const byte *rgb, size_t count )
++{
++	for( size_t i = 0; i < count; i++, rgb += 3 )
++		out[i] = ( rgb[0] + rgb[1] + rgb[2] + 1 ) / 3;
++}
++#endif
++
+ /*
+ =================
+ Mod_LoadLighting
+@@ -3925,6 +4023,20 @@ static void Mod_LoadLighting( model_t *mod, dbspmodel_t *bmod )
+ 	if( !bmod->lightdatasize )
+ 		return;
+ 
++#if XASH_LOW_MEMORY >= 3
++	if( bmod->lightmap_samples != 1 && bmod->lightmap_samples != 3 )
++		Host_Error( "%s: bad lightmap sample count %i\n", __func__, bmod->lightmap_samples );
++
++	if( !mod->lightdata ) // the streaming loader has them already
++	{
++		const size_t count = bmod->lightdatasize / bmod->lightmap_samples;
++
++		mod->lightdata = Mem_Malloc( mod->mempool, count );
++		if( bmod->lightmap_samples == 3 )
++			Mod_LightBrightness( mod->lightdata, bmod->lightdata, count );
++		else memcpy( mod->lightdata, bmod->lightdata, count );
++	}
++#else
+ 	switch( bmod->lightmap_samples )
+ 	{
+ 	case 1:
+@@ -3957,6 +4069,7 @@ static void Mod_LoadLighting( model_t *mod, dbspmodel_t *bmod )
+ 		Host_Error( "%s: bad lightmap sample count %i\n", __func__, bmod->lightmap_samples );
+ 		break;
+ 	}
++#endif
+ 
+ 	Con_Reportf( "lighting: %s\n", FBitSet( mod->flags, MODEL_COLORED_LIGHTING ) ? "colored" : "monochrome" );
+ 
+@@ -3991,6 +4104,7 @@ static void Mod_LoadLighting( model_t *mod, dbspmodel_t *bmod )
  			// into three-bytes structs and shadowmap just monochrome
  			mod->surfaces[i].samples = mod->lightdata + offset;
  
@@ -1031,7 +1206,7 @@ index bf759907..09ba8ab8 100644
  			// if deluxemap is present setup it too
  			if( bmod->deluxedata_out )
  				mod->surfaces[i].info->deluxemap = bmod->deluxedata_out + offset;
-@@ -3998,6 +4089,7 @@ static void Mod_LoadLighting( model_t *mod, dbspmodel_t *bmod )
+@@ -3998,6 +4112,7 @@ static void Mod_LoadLighting( model_t *mod, dbspmodel_t *bmod )
  			// will be used by mods
  			if( bmod->shadowdata_out )
  				mod->surfaces[i].info->shadowmap = bmod->shadowdata_out + offset;
@@ -2213,9 +2388,31 @@ index 6ae0912f..19fcdef8 100644
  	char		name[MAX_QPATH];
  	int		i;
 diff --git a/engine/server/sv_world.c b/engine/server/sv_world.c
-index 8ce4de04..3df23d2c 100644
+index 8ce4de04..900030a0 100644
 --- a/engine/server/sv_world.c
 +++ b/engine/server/sv_world.c
+@@ -1527,7 +1527,7 @@ static qboolean SV_RecursiveLightPoint( model_t *model, mnode_t *node, const vec
+ 		int smax, tmax, map, size;
+ 		int sample_size;
+ 		float ds, dt, s, t;
+-		const color24 *lm;
++		const lightsample_t *lm;
+ 
+ 		if( FBitSet( surf->flags, SURF_DRAWTILED ))
+ 			continue;	// no lightmaps
+@@ -1563,9 +1563,9 @@ static qboolean SV_RecursiveLightPoint( model_t *model, mnode_t *node, const vec
+ 		{
+ 			float scale = sv.lightstyles[surf->styles[map]].value;
+ 
+-			point_color[0] += lm->r * scale;
+-			point_color[1] += lm->g * scale;
+-			point_color[2] += lm->b * scale;
++			point_color[0] += LIGHTSAMPLE_R( lm ) * scale;
++			point_color[1] += LIGHTSAMPLE_G( lm ) * scale;
++			point_color[2] += LIGHTSAMPLE_B( lm ) * scale;
+ 
+ 			lm += size; // skip to next lightmap
+ 		}
 @@ -1599,8 +1599,10 @@ void SV_SetLightStyle( int style, const char* s, float f )
  	sv.lightstyles[style].time = f;
  	sv.lightstyles[style].length = j;
@@ -2228,7 +2425,7 @@ index 8ce4de04..3df23d2c 100644
  	if( sv.state != ss_active ) return;
  
 diff --git a/ref/common/ref_light.c b/ref/common/ref_light.c
-index 188195b5..11e0a596 100644
+index 188195b5..646657e6 100644
 --- a/ref/common/ref_light.c
 +++ b/ref/common/ref_light.c
 @@ -57,7 +57,7 @@ void CL_RunLightStyles( lightstyle_t *ls )
@@ -2263,7 +2460,12 @@ index 188195b5..11e0a596 100644
  		l += (float)( k * 22.0f ) * lerpfrac;
  
  		g_lightstylevalue[i] = (int)l;
-@@ -302,6 +302,7 @@ static qboolean R_RecursiveLightPoint( model_t *model, mnode_t *node, float p1f,
+@@ -298,10 +298,11 @@ static qboolean R_RecursiveLightPoint( model_t *model, mnode_t *node, float p1f,
+ 
+ 		g_trace_fraction = midf;
+ 
+-		const color24 *lm = surf->samples + Q_rint( dt ) * smax + Q_rint( ds );
++		const lightsample_t *lm = surf->samples + Q_rint( dt ) * smax + Q_rint( ds );
  		const color24 *dm = NULL;
  		matrix3x4 tbn = { 0 };
  
@@ -2278,6 +2480,19 @@ index 188195b5..11e0a596 100644
 +#endif
  
  		int size = smax * tmax;
+ 
+@@ -333,9 +335,9 @@ static qboolean R_RecursiveLightPoint( model_t *model, mnode_t *node, float p1f,
+ 		{
+ 			uint	scale = g_lightstylevalue[surf->styles[map]];
+ 
+-			cv->r += lm->r * scale;
+-			cv->g += lm->g * scale;
+-			cv->b += lm->b * scale;
++			cv->r += LIGHTSAMPLE_R( lm ) * scale;
++			cv->g += LIGHTSAMPLE_G( lm ) * scale;
++			cv->b += LIGHTSAMPLE_B( lm ) * scale;
+ 
+ 			lm += size; // skip to next lightmap
  
 diff --git a/ref/soft/r_sprite.c b/ref/soft/r_sprite.c
 index 3d0f609d..ef54285a 100644
@@ -2314,6 +2529,28 @@ index 3d0f609d..ef54285a 100644
  	int type = psprite->type;
  
  	// automatically roll parallel sprites if requested
+diff --git a/ref/soft/r_surf.c b/ref/soft/r_surf.c
+index 980a6860..96e7717b 100644
+--- a/ref/soft/r_surf.c
++++ b/ref/soft/r_surf.c
+@@ -193,7 +193,7 @@ static void R_BuildLightMap( void )
+ 	// add all the lightmaps
+ 	for( int map = 0; map < MAXLIGHTMAPS && surf->samples; map++ )
+ 	{
+-		const color24 *lm = &surf->samples[map * size];
++		const lightsample_t *lm = &surf->samples[map * size];
+ 
+ 		if( surf->styles[map] >= 255 )
+ 			break;
+@@ -201,7 +201,7 @@ static void R_BuildLightMap( void )
+ 		uint scale = g_lightstylevalue[surf->styles[map]];
+ 
+ 		for( int i = 0; i < size; i++ )
+-			blocklights[i] += ( lm[i].r + lm[i].g + lm[i].b ) * scale;
++			blocklights[i] += LIGHTSAMPLE_SUM( &lm[i] ) * scale;
+ 	}
+ 
+ 	// add all the dynamic lights
 diff --git a/ref/soft/r_triapi.c b/ref/soft/r_triapi.c
 index 4de815aa..bf28b7c3 100644
 --- a/ref/soft/r_triapi.c

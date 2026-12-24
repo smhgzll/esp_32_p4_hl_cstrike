@@ -36,6 +36,7 @@ esp_err_t xash_apply_audio_volume(unsigned volume);
 // Engine heap allocations. A failed allocation on the game thread evicts idle
 // cached sounds and retries once before the engine reports out of memory.
 void xash_mark_game_thread(void);
+void xash_small_blocks_init(void);  // small_blocks.c, LCD-7B
 void *xash_engine_malloc(size_t size);
 void *xash_engine_realloc(void *memory, size_t size);
 void xash_make_room(size_t size);  // the same for one PSRAM block, allocating nothing

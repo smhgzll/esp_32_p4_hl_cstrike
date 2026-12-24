@@ -1130,7 +1130,7 @@ set(board_sources "host_main.c" "input_esp32.c" "splash_esp32.c"
 set(board_requires waveshare_p4_touch tk21 e3d)
 # Only the environment reaches the pass in which ESP-IDF collects the requirements.
 if("$ENV{LAKESHARK_XASH_LCD7B}" STREQUAL "ON")
-    set(board_sources "host_lcd7b.c" "input_lcd7b.c" "modules_esp32.c" "model_cache_esp32.c")
+    set(board_sources "host_lcd7b.c" "input_lcd7b.c" "modules_esp32.c" "model_cache_esp32.c" "small_blocks.c")
     set(board_requires waveshare_lcd7b usb_input wifi_link espcoredump esp_partition spi_flash esp_rom)
     # GoldSrc servers send their sign-on data compressed, which the upstream network channel handles.
     configure_file("${xash}/engine/common/net_chan.c" "${overlay}/net_chan.c" COPYONLY)
@@ -1278,6 +1278,9 @@ add_custom_target(lakeshark_renderer_archive DEPENDS "${renderer}/libref_soft_pr
 add_prebuilt_library(lakeshark_soft_renderer "${renderer}/libref_soft_private.a")
 add_dependencies(lakeshark_soft_renderer lakeshark_renderer_archive)
 target_link_libraries(${COMPONENT_LIB} PRIVATE lakeshark_soft_renderer)
+if(LAKESHARK_XASH_LCD7B)
+    target_link_options(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=malloc" "-Wl,--wrap=calloc" "-Wl,--wrap=realloc")
+endif()
 
 if(LAKESHARK_XASH_MAINUI)
     target_compile_definitions(${COMPONENT_LIB} PRIVATE LAKESHARK_XASH_MAINUI=1)

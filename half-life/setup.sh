@@ -32,7 +32,8 @@ fetch() {
 patch_tree() {
     local dir=$src/$1 file=$2
     if git -C "$dir" apply --ignore-whitespace --reverse --check "$file" 2>/dev/null; then return; fi
-    git -C "$dir" apply --ignore-whitespace "$file"
+    git -C "$dir" apply --ignore-whitespace "$file" ||
+        { echo "$dir has other changes, perhaps an older version of this patch. Delete the folder and run this again." >&2; exit 1; }
     echo "$dir: applied $(basename "$file")"
 }
 

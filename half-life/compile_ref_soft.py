@@ -823,8 +823,18 @@ void R_InitCaches( void )
 
 void R_LakeSharkSurfaceCacheFrame( void )
 {
-	if( ls_checked_surface_cache || !sc_base )
+	const int small_cache = Q_max( ls_base_surface_cache, 1024 * 1024 );
+	const qboolean shrink = xash_surface_cache_must_shrink();
+
+	if( !sc_base )
 		return;
+	// Memory ran short during this map: 1 MB of textures saves more than it costs here.
+	if( ls_checked_surface_cache )
+	{
+		if( shrink && sc_size > small_cache )
+			R_ResizeSurfaceCache( small_cache );
+		return;
+	}
 	ls_checked_surface_cache = true;
 	for( int target = 2 * 1024 * 1024; target >= 1024 * 1024; target /= 2 )
 	{
@@ -1085,8 +1095,10 @@ static void R_SetupLeafKeys( model_t *world )
 
 static void Mod_BrushUnloadTextures( model_t *mod )""",
         "gEngfuncs.Con_Printf( \"Unloading world\\n\" );": """if( FBitSet( mod->flags, MODEL_WORLD ))
+	{
 		R_ReleaseSkyFaces();
-	gEngfuncs.Con_Printf( "Unloading world\\n" );""",
+		gEngfuncs.Con_Printf( "Unloading world\\n" );
+	}""",
         """	// TODO: R_UnloadSkybox();
 	if( !skyboxTextures )
 	{
@@ -1748,7 +1760,7 @@ def cache_entity_lighting(source_dir, output):
     adapt(source_dir / "ref_light.c", output / "ref_light.c", {
         "static float\tg_trace_fraction;\n": """static float\tg_trace_fraction;
 static const msurface_t\t*g_trace_surf;\t// surface of the last lightmap hit
-static const color24\t*g_trace_lm;\t// its luxel, NULL when it has no samples
+static const lightsample_t\t*g_trace_lm;\t// its luxel, NULL when it has no samples
 static int\tg_trace_lmsize;\t\t// luxels per lightstyle map
 
 // World probes repeat each frame for a model that has not moved. The world BSP,
@@ -1762,7 +1774,7 @@ typedef struct
 {
 \tconst model_t\t*model;
 \tconst msurface_t\t*surf;
-\tconst color24\t*lm;
+\tconst lightsample_t\t*lm;
 \tvec3_t\t\tstart, end;
 \tvec3_t\t\tlightspot;
 \tfloat\t\tfraction;
@@ -1882,15 +1894,15 @@ static qboolean R_WorldLightPoint( const physent_t *pe, mnode_t *pnodes, colorVe
 \t\tg_trace_fraction = probe->fraction;
 \t\tif( probe->lm )
 \t\t{
-\t\t\tconst color24 *lm = probe->lm;
+\t\t\tconst lightsample_t *lm = probe->lm;
 
 \t\t\tfor( int map = 0; map < MAXLIGHTMAPS && probe->surf->styles[map] != 255; map++ )
 \t\t\t{
 \t\t\t\tuint scale = g_lightstylevalue[probe->surf->styles[map]];
 
-\t\t\t\tcv->r += lm->r * scale;
-\t\t\t\tcv->g += lm->g * scale;
-\t\t\t\tcv->b += lm->b * scale;
+\t\t\t\tcv->r += LIGHTSAMPLE_R( lm ) * scale;
+\t\t\t\tcv->g += LIGHTSAMPLE_G( lm ) * scale;
+\t\t\t\tcv->b += LIGHTSAMPLE_B( lm ) * scale;
 \t\t\t\tlm += probe->lmsize;
 \t\t\t}
 \t\t}

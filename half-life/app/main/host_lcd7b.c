@@ -345,6 +345,7 @@ static void run_game(void)
 
 void app_main(void)
 {
+    xash_small_blocks_init();
     xash_mark_game_thread();
     esp_err_t error = nvs_flash_init();
     if (error == ESP_ERR_NVS_NO_FREE_PAGES || error == ESP_ERR_NVS_NEW_VERSION_FOUND) {

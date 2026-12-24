@@ -3,6 +3,7 @@
 #include <stdint.h>
 
 int xash_surface_cache_can_grow(int current, int target);
+int xash_surface_cache_must_shrink(void);  // platform_esp32.c; models or textures in use were dropped since the last call
 // Runs fn over [0, count) on both cores, `chunk` items at a time (game task only).
 typedef void (*xash_range_fn)(void *context, int begin, int end);
 void xash_parallel_for(xash_range_fn fn, void *context, int count, int chunk);
