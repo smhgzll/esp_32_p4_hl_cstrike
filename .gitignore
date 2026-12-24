@@ -4,3 +4,8 @@ sdkconfig.old
 managed_components/
 __pycache__/
 *.pyc
+/research/repos/
+/upstream/
+/cache/
+*.log
+/sdcard/

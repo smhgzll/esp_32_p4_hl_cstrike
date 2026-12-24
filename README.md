@@ -69,7 +69,7 @@ ESP-IDF 5.5.4. The engine, game code and MP3 decoder come from upstream at pinne
 
 ```powershell
 git clone https://github.com/FWGS/xash3d-fwgs ../xash3d
-git -C ../xash3d checkout 11ed246c885d710ca1682370c66ee6594ac2d25a
+git -C ../xash3d checkout 519608b769a895f5aa1a635c5a74ffda0761af2a
 git -C ../xash3d submodule update --init --recursive 3rdparty/library_suffix 3rdparty/mainui
 
 git clone https://github.com/FWGS/hlsdk-portable ../hlsdk-portable

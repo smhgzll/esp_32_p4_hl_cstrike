@@ -773,6 +773,9 @@ void R_EmitStudioVertex( const float *xyz, unsigned int index )
 
     studio = source_dir / "r_studio.c"
     adapt(studio, output / studio.name, {
+        # Undeclared in upstream 22b0fb39.
+        "studiohdr_t *ptexturehdr, int index )\n{\n\tmstudiotexture_t *ptexture = NULL;\n":
+            "studiohdr_t *ptexturehdr, int index )\n{\n\tmstudiotexture_t *ptexture = NULL;\n\tint numtextures;\n",
         "void R_StudioDrawPoints( void )\n{":
             "void R_StudioDrawPoints( void )\n{\n\tR_BeginStudioProjection();",
         "TriTexCoord2f( ptricmds[2] * s, ptricmds[3] * t );\n\t\t\tTriVertex3fv( g_studio.verts[ptricmds[0]] );":

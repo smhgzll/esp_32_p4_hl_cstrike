@@ -27,7 +27,7 @@ endfunction()
 adapt("${suffix}/include/build.h" "${overlay}/build.h" "#if defined _WIN32"
     "#if defined(LAKESHARK_ESP32)\n#define XASH_ESP32 1\n#elif defined _WIN32")
 adapt("${suffix}/include/buildenums.h" "${overlay}/buildenums.h" "#if XASH_WIN32"
-    "#define PLATFORM_ESP32 21\n#if XASH_ESP32\n#define XASH_PLATFORM PLATFORM_ESP32\n#elif XASH_WIN32")
+    "#define PLATFORM_ESP32 64\n#if XASH_ESP32\n#define XASH_PLATFORM PLATFORM_ESP32\n#elif XASH_WIN32")
 adapt("${suffix}/include/library_suffix.h" "${overlay}/library_suffix.h" "#elif XASH_POSIX"
     "#elif XASH_POSIX || XASH_ESP32")
 adapt("${suffix}/src/library_suffix.c" "${overlay}/library_suffix.c" "case PLATFORM_WIN32:"
@@ -58,9 +58,6 @@ adapt("${overlay}/sys.c" "${overlay}/sys.c"
 adapt("${xash}/filesystem/dir.c" "${overlay}/dir.c"
     "#if XASH_WIN32 || XASH_PSVITA || XASH_NSWITCH"
     "#if XASH_WIN32 || XASH_PSVITA || XASH_NSWITCH || XASH_ESP32")
-adapt("${xash}/filesystem/searchpath.c" "${overlay}/searchpath.c"
-    "if( !FS_SysFolderExists( dirs.strings[i] ))\n\t\t\tcontinue;\n\n\t\tif( !Q_stricmp( fs_basedir,"
-    "char fullpath[MAX_SYSPATH];\n\t\tQ_snprintf( fullpath, sizeof( fullpath ), \"%s/%s\", path, dirs.strings[i] );\n\t\tif( !FS_SysFolderExists( fullpath ))\n\t\t\tcontinue;\n\n\t\tif( !Q_stricmp( fs_basedir,")
 adapt("${xash}/engine/common/sys_con.c" "${overlay}/sys_con.c"
     "Sys_PrintLogfile( STDOUT_FILENO, logtime, logtime_len, XASH_COLORIZE_CONSOLE ? msg : stripped, XASH_COLORIZE_CONSOLE );"
     "fwrite( logtime, 1, logtime_len, stdout );\n\tfputs( stripped, stdout );")
@@ -1112,8 +1109,8 @@ foreach(source IN LISTS client_root_sources)
 endforeach()
 file(GLOB filesystem_sources "${xash}/filesystem/*.c" "${xash}/filesystem/*.cpp")
 list(REMOVE_ITEM filesystem_sources "${xash}/filesystem/io.c" "${xash}/filesystem/sys.c"
-    "${xash}/filesystem/searchpath.c" "${xash}/filesystem/dir.c")
-list(APPEND filesystem_sources "${overlay}/io.c" "${overlay}/sys.c" "${overlay}/searchpath.c" "${overlay}/dir.c")
+    "${xash}/filesystem/dir.c")
+list(APPEND filesystem_sources "${overlay}/io.c" "${overlay}/sys.c" "${overlay}/dir.c")
 
 if("$ENV{LAKESHARK_XASH_NATIVE_BENCH}" STREQUAL "ON")
     set(native_benchmark native_bench.c)
@@ -1161,18 +1158,19 @@ list(GET resolution 1 xash_height)
 target_compile_definitions(${COMPONENT_LIB} PRIVATE
     LAKESHARK_ESP32=1 LAKESHARK_XASH_CLIENT=1 XASH_LOW_MEMORY=2 XASH_CRASHHANDLER=0
     XASH_REF_SOFT_ENABLED=1 XASH_VIDEO=6
+    "XASH_REF_SHORT_NAMES=\"soft\"," "XASH_REF_LONG_NAMES=\"Software\","
     DEFAULT_MODE_WIDTH=${xash_width} DEFAULT_MODE_HEIGHT=${xash_height}
     LAKESHARK_RENDER_WIDTH=${xash_width} LAKESHARK_RENDER_HEIGHT=${xash_height}
     DEFAULT_MAX_EDICTS=900
     OS_LIB_PREFIX=\"\"
     XASH_MINIZ=1 HAVE_DIRENT_D_TYPE=1 HAVE_STRLCPY=1 HAVE_STRLCAT=1 "ALLOCA_H=<alloca.h>"
     HAVE_STRNLEN=1 HAVE_STRCASECMP=1 HAVE_STRNCASECMP=1 HAVE_STRCASESTR=1
-    XASH_BUILD_COMMIT="11ed246c" XASH_BUILD_BRANCH="esp32p4" XASH_BUILD_COMMIT_DATE="2026-11-17"
+    XASH_BUILD_COMMIT="519608b7" XASH_BUILD_BRANCH="esp32p4" XASH_BUILD_COMMIT_DATE="2026-12-23"
     ENGINE_DLL=1 _GNU_SOURCE=1)
 target_compile_options(${COMPONENT_LIB} PRIVATE
     "$<$<COMPILE_LANGUAGE:C,CXX>:-include;unistd.h>"
     -Wno-error=char-subscripts -Wno-error=pointer-sign -Wno-error=switch -Wno-error=address
-    -Wno-error=format -Wno-error=unknown-pragmas -Wno-error=array-bounds -Wno-error=enum-compare -Wno-unused-function)
+    -Wno-error=format -Wno-error=unknown-pragmas -Wno-error=array-bounds -Wno-error=enum-compare -Wno-error=maybe-uninitialized -Wno-unused-function)
 if(LAKESHARK_XASH_TDISPLAY)
     target_compile_definitions(${COMPONENT_LIB} PRIVATE LAKESHARK_XASH_TDISPLAY=1)
 endif()
