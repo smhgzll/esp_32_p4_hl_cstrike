@@ -112,13 +112,15 @@ def main():
              ["g++", *machine, "-O2", "-c", str(HERE / "new.cpp"), "-o", str(out / "obj/new.o")]]
 
     def compile_one(job):
-        obj, deps = Path(job[-1]), Path(job[-1] + ".d")
-        if obj.exists() and deps.exists():
+        obj, deps, command = Path(job[-1]), Path(job[-1] + ".d"), Path(job[-1] + ".cmd")
+        if obj.exists() and deps.exists() and command.exists() and command.read_text() == shlex.join(job):
             made = obj.stat().st_mtime
             names = shlex.split(deps.read_text().replace("\\\n", " "))[1:]
             if all(os.path.exists(name) and os.path.getmtime(name) < made for name in [*names, __file__]):
                 return job, None
-        return job, subprocess.run([*job, "-MD", "-MF", str(deps)], capture_output=True, text=True)
+        result = subprocess.run([*job, "-MD", "-MF", str(deps)], capture_output=True, text=True)
+        command.write_text(shlex.join(job))
+        return job, result
 
     failed = 0
     with ThreadPoolExecutor(max(2, (os.cpu_count() or 4) - 2)) as pool:

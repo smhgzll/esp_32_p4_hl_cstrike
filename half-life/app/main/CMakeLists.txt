@@ -266,6 +266,26 @@ adapt("${xash}/common/com_model.h" "${entity_headers}/com_model.h"
 adapt("${entity_headers}/com_model.h" "${entity_headers}/com_model.h"
     "STATIC_CHECK_SIZEOF( mextrasurf_t, 324, 496 );"
     "STATIC_CHECK_SIZEOF( mextrasurf_t, 124, 168 );")
+if(LAKESHARK_XASH_LCD7B)
+    # What only other renderers read (XASH_LOW_MEMORY 3 doesn't fill it in): over 1 MB on large maps.
+    adapt("${entity_headers}/com_model.h" "${entity_headers}/com_model.h" [=[	vec3_t		mins, maxs;
+	vec3_t		origin;		// surface origin
+	struct msurface_s	*surf;		// upcast to surface
+
+	// extended light info
+	int		dlight_s, dlight_t;	// gl lightmap coordinates for dynamic lightmaps
+
+	short		lightmapmins[2];]=] "\tshort		lightmapmins[2];")
+    adapt("${entity_headers}/com_model.h" "${entity_headers}/com_model.h" [=[	color24		*deluxemap;	// note: this is the actual deluxemap data for this surface
+	byte		*shadowmap;	// note: occlusion map for this surface
+// begin userdata
+	struct msurface_s	*lightmapchain;	// lightmapped polys
+	struct mextrasurf_s	*detailchain;	// for detail textures drawing
+	mfacebevel_t	*bevel;		// for exact face traceline
+]=] "")
+    adapt("${entity_headers}/com_model.h" "${entity_headers}/com_model.h"
+        "STATIC_CHECK_SIZEOF( mextrasurf_t, 124, 168 );" "STATIC_CHECK_SIZEOF( mextrasurf_t, 56, 72 );")
+endif()
 set(client_interface CLDLL_INTERFACE_VERSION)
 configure_file("${xash}/engine/client/cl_frame.c" "${overlay}/cl_frame.c" COPYONLY)
 if(LAKESHARK_ENTITY_HISTORY STREQUAL "32")

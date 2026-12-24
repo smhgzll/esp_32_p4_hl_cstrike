@@ -1,3 +1,27 @@
+diff --git a/common/lightstyle.h b/common/lightstyle.h
+index a695e981..794f1a62 100644
+--- a/common/lightstyle.h
++++ b/common/lightstyle.h
+@@ -19,11 +19,19 @@ GNU General Public License for more details.
+ typedef struct
+ {
+ 	char		pattern[256];
++#if XASH_LOW_MEMORY < 3 // the pattern in numbers
+ 	float		map[256];
++#endif
+ 	int		length;
+ 	float		value;
+ 	qboolean		interp;		// allow to interpolate this lightstyle
+ 	float		time;		// local time is gurantee what new style begins from the start, not mid or end of the sequence
+ } lightstyle_t;
+ 
++#if XASH_LOW_MEMORY >= 3
++#define LIGHTSTYLE_MAP( ls, i ) ((float)(( ls )->pattern[i] - 'a' ))
++#else
++#define LIGHTSTYLE_MAP( ls, i ) (( ls )->map[i] )
++#endif
++
+ #endif//LIGHTSTYLE_H
 diff --git a/common/xash3d_types.h b/common/xash3d_types.h
 index 9b982640..f842a30a 100644
 --- a/common/xash3d_types.h
@@ -13,7 +37,7 @@ index 9b982640..f842a30a 100644
  	#define MAX_QPATH 64
  	#define MAX_MODS  512
 diff --git a/engine/client/cl_debug.c b/engine/client/cl_debug.c
-index 7ad7ac36..9f3a49c8 100644
+index 7ad7ac36..e92d3b94 100644
 --- a/engine/client/cl_debug.c
 +++ b/engine/client/cl_debug.c
 @@ -198,7 +198,7 @@ void CL_ReplayBufferDat_f( void )
@@ -21,12 +45,21 @@ index 7ad7ac36..9f3a49c8 100644
  	file_t *f = FS_Open( Cmd_Argv( 1 ), "rb", true );
  	sizebuf_t msg;
 -	char buffer[NET_MAX_MESSAGE];
-+	BIG_LOCAL char buffer[NET_MAX_MESSAGE];
++	BIG_LOCAL( char, buffer, NET_MAX_MESSAGE );
  	int starting_count, current_count, protocol;
  	fs_offset_t len;
  
+@@ -211,7 +211,7 @@ void CL_ReplayBufferDat_f( void )
+ 
+ 	cls.net_protocol = protocol;
+ 
+-	len = FS_Read( f, buffer, sizeof( buffer ));
++	len = FS_Read( f, buffer, NET_MAX_MESSAGE );
+ 	FS_Close( f );
+ 
+ 	MSG_Init( &msg, __func__, buffer, len );
 diff --git a/engine/client/cl_main.c b/engine/client/cl_main.c
-index aafe2567..ac589d5b 100644
+index aafe2567..82eb1f3a 100644
 --- a/engine/client/cl_main.c
 +++ b/engine/client/cl_main.c
 @@ -97,7 +97,13 @@ static CVAR_DEFINE_AUTO( topcolor, "0", FCVAR_USERINFO|FCVAR_ARCHIVE|FCVAR_FILTE
@@ -95,7 +128,19 @@ index aafe2567..ac589d5b 100644
  		CL_SendGoldSrcConnectPacket( proto, adr, challenge, NULL, 0 );
  	}
  	else
-@@ -1882,6 +1926,10 @@ void CL_Crashed( void )
+@@ -1434,6 +1478,11 @@ static void CL_CheckForResend( void )
+ 	if( cls.demoplayback || cls.state != ca_connecting )
+ 		return;
+ 
++#if XASH_LOW_MEMORY >= 3
++	// the server is someone else's: make room for its map. The module returns when a game is hosted
++	if( !SV_Active( )) SV_UnloadProgs();
++#endif
++
+ 	if( cl_resend.value < CL_MIN_RESEND_TIME )
+ 		Cvar_DirectSetValue( &cl_resend, CL_MIN_RESEND_TIME );
+ 	else if( cl_resend.value > CL_MAX_RESEND_TIME )
+@@ -1882,6 +1931,10 @@ void CL_Crashed( void )
  	Host_WriteConfig();	// write config
  }
  
@@ -106,7 +151,7 @@ index aafe2567..ac589d5b 100644
  /*
  =================
  CL_LocalServers_f
-@@ -1891,6 +1939,9 @@ static void CL_LocalServers_f( void )
+@@ -1891,6 +1944,9 @@ static void CL_LocalServers_f( void )
  {
  	Con_Printf( "Scanning for servers on the local network area...\n" );
  	NET_Config( true, true ); // allow remote
@@ -116,7 +161,7 @@ index aafe2567..ac589d5b 100644
  
  	for( int i = 0; i < 10; i++ )
  	{
-@@ -1901,6 +1952,10 @@ static void CL_LocalServers_f( void )
+@@ -1901,6 +1957,10 @@ static void CL_LocalServers_f( void )
  
  		NET_NetadrSetType( &adr, NA_BROADCAST );
  		Netchan_OutOfBandPrint( NS_CLIENT, adr, A2A_INFO" %i", PROTOCOL_VERSION );
@@ -127,7 +172,7 @@ index aafe2567..ac589d5b 100644
  
  		NET_NetadrSetType( &adr, NA_MULTICAST_IP6 );
  		Netchan_OutOfBandPrint( NS_CLIENT, adr, A2A_INFO" %i", PROTOCOL_VERSION );
-@@ -2306,6 +2361,16 @@ static void CL_ServerQueryChallenge( netadr_t from, int challenge )
+@@ -2306,6 +2366,16 @@ static void CL_ServerQueryChallenge( netadr_t from, int challenge )
  		CL_SendGoldSrcQuery( from, NETAPI_REQUEST_DETAILS, challenge );
  		return;
  	}
@@ -144,16 +189,25 @@ index aafe2567..ac589d5b 100644
  }
  
  /*
-@@ -2694,7 +2759,7 @@ qboolean CL_IsFromConnectingServer( netadr_t from )
+@@ -2694,7 +2764,7 @@ qboolean CL_IsFromConnectingServer( netadr_t from )
  
  static void CL_HandleTestPacket( netadr_t from, sizebuf_t *msg )
  {
 -	byte	recv_buf[NET_MAX_FRAGMENT];
-+	BIG_LOCAL byte	recv_buf[NET_MAX_FRAGMENT];
++	BIG_LOCAL( byte, recv_buf, NET_MAX_FRAGMENT );
  	dword	crcValue;
  	int	realsize;
  	dword	crcValue2 = 0;
-@@ -2946,7 +3011,11 @@ static void CL_ErrorMsg( const char *c, const char *args, netadr_t from, sizebuf
+@@ -2726,7 +2796,7 @@ static void CL_HandleTestPacket( netadr_t from, sizebuf_t *msg )
+ 	}
+ 
+ 	// reading test buffer
+-	MSG_ReadBytes( msg, recv_buf, sizeof( recv_buf ), realsize );
++	MSG_ReadBytes( msg, recv_buf, NET_MAX_FRAGMENT, realsize );
+ 
+ 	// procssing the CRC
+ 	CRC32_ProcessBuffer( &crcValue2, recv_buf, realsize );
+@@ -2946,7 +3016,11 @@ static void CL_ErrorMsg( const char *c, const char *args, netadr_t from, sizebuf
  	else if( c[0] == S2C_GOLDSRC_REJECT_BADPASSWORD )
  	{
  		if( !Q_strnicmp( &c[1], "BADPASSWORD", 11 ))
@@ -166,7 +220,7 @@ index aafe2567..ac589d5b 100644
  		else
  			Q_snprintf( formatted_msg, sizeof( formatted_msg ), "^3Server message^7\n%s", args + 1 );
  	}
-@@ -3358,7 +3427,18 @@ static void CL_ReadPackets( void )
+@@ -3358,7 +3432,18 @@ static void CL_ReadPackets( void )
  		if( host.realtime - cls.netchan.last_received > cl_timeout.value )
  		{
  			Con_Printf( "\nServer connection timed out.\n" );
@@ -185,16 +239,20 @@ index aafe2567..ac589d5b 100644
  			return;
  		}
  	}
-@@ -3547,7 +3627,7 @@ void CL_ProcessFile( qboolean successfully_received, const char *filename )
+@@ -3547,10 +3632,10 @@ void CL_ProcessFile( qboolean successfully_received, const char *filename )
  
  		if( cl.resourcesneeded.pNext == &cl.resourcesneeded )
  		{
 -			byte	msg_buf[MAX_INIT_MSG];
-+			BIG_LOCAL byte	msg_buf[MAX_INIT_MSG];
++			BIG_LOCAL( byte, msg_buf, MAX_INIT_MSG );
  			sizebuf_t msg;
  
- 			MSG_Init( &msg, "Resource Registration", msg_buf, sizeof( msg_buf ));
-@@ -3935,6 +4015,9 @@ static void CL_InitLocal( void )
+-			MSG_Init( &msg, "Resource Registration", msg_buf, sizeof( msg_buf ));
++			MSG_Init( &msg, "Resource Registration", msg_buf, MAX_INIT_MSG );
+ 
+ 			if( CL_PrecacheResources( ))
+ 				CL_RegisterResources( &msg, cls.net_protocol );
+@@ -3935,6 +4020,9 @@ static void CL_InitLocal( void )
  	cl.resourcesonhand.pNext = cl.resourcesonhand.pPrev = &cl.resourcesonhand;
  
  	Cvar_RegisterVariable( &cl_ticket_generator );
@@ -323,6 +381,32 @@ index 814d195a..1f889973 100644
  	if( broker.idle_cycle_timeout < Platform_DoubleTime( ))
  	{
  		if( SteamBroker_UpdateBrokerAddress( ))
+diff --git a/engine/client/cl_tent.c b/engine/client/cl_tent.c
+index 4231e902..225fbeb9 100644
+--- a/engine/client/cl_tent.c
++++ b/engine/client/cl_tent.c
+@@ -2399,8 +2399,10 @@ void CL_SetLightstyle( int style, const char *s, float f )
+ 	ls->length = Q_min( len, (int)sizeof( ls->pattern ) - 1 );
+ 	ls->time = f; // set local time
+ 
++#if XASH_LOW_MEMORY < 3
+ 	for( int i = 0; i < ls->length; i++ )
+ 		ls->map[i] = (float)(s[i] - 'a');
++#endif
+ 
+ 	ls->interp = (ls->length <= 1) ? false : true;
+ 
+@@ -2408,8 +2410,8 @@ void CL_SetLightstyle( int style, const char *s, float f )
+ 	// NOTE: fast flickering styles looks ugly when interpolation is running
+ 	for( int i = 0; i < ( ls->length - 1 ); i++ )
+ 	{
+-		float val1 = ls->map[( i + 0 ) % ls->length];
+-		float val2 = ls->map[( i + 1 ) % ls->length];
++		float val1 = LIGHTSTYLE_MAP( ls, ( i + 0 ) % ls->length );
++		float val2 = LIGHTSTYLE_MAP( ls, ( i + 1 ) % ls->length );
+ 
+ 		if( fabs( val1 - val2 ) > STYLE_LERPING_THRESHOLD )
+ 		{
 diff --git a/engine/client/client.h b/engine/client/client.h
 index 1df2cf33..2b7781b1 100644
 --- a/engine/client/client.h
@@ -390,7 +474,7 @@ index 9cc5cf05..6ad24594 100644
  		Host_Error( "%s: unknown type %d\n", __func__, type );
  
 diff --git a/engine/client/input/in_keys.c b/engine/client/input/in_keys.c
-index 82f733b2..c774d491 100644
+index 82f733b2..b76c3588 100644
 --- a/engine/client/input/in_keys.c
 +++ b/engine/client/input/in_keys.c
 @@ -525,7 +525,7 @@ Autocomplete for bind command
@@ -398,32 +482,41 @@ index 82f733b2..c774d491 100644
  {
  	size_t i, numkeys;
 -	string keys_strings[ARRAYSIZE( keys )];
-+	BIG_LOCAL string keys_strings[ARRAYSIZE( keys )];
++	BIG_LOCAL( string, keys_strings, ARRAYSIZE( keys ));
  	string matchbuf;
  
  	// compare keys list with current keyword
 diff --git a/engine/client/parse/cl_parse.c b/engine/client/parse/cl_parse.c
-index 930c19bd..0888b75a 100644
+index 930c19bd..cc377c13 100644
 --- a/engine/client/parse/cl_parse.c
 +++ b/engine/client/parse/cl_parse.c
-@@ -393,7 +393,7 @@ qboolean CL_RequestMissingResources( void )
+@@ -393,11 +393,11 @@ qboolean CL_RequestMissingResources( void )
  
  void CL_BatchResourceRequest( qboolean initialize )
  {
 -	byte data[MAX_INIT_MSG];
-+	BIG_LOCAL byte data[MAX_INIT_MSG];
++	BIG_LOCAL( byte, data, MAX_INIT_MSG );
  	sizebuf_t msg;
  	qboolean done_downloading = true;
  
-@@ -700,7 +700,7 @@ CL_ParseResourceRequest
+-	MSG_Init( &msg, "Resource Batch", data, sizeof( data ));
++	MSG_Init( &msg, "Resource Batch", data, MAX_INIT_MSG );
+ 
+ 	// client resources is not precached by server
+ 	if( initialize ) CL_AddClientResources();
+@@ -700,10 +700,10 @@ CL_ParseResourceRequest
  */
  void CL_SendResourceList( const resource_t *list, int count )
  {
 -	byte buffer[MAX_INIT_MSG];
-+	BIG_LOCAL byte buffer[MAX_INIT_MSG];
++	BIG_LOCAL( byte, buffer, MAX_INIT_MSG );
  	sizebuf_t sbuf;
  
- 	MSG_Init( &sbuf, "ResourceBlock", buffer, sizeof( buffer ));
+-	MSG_Init( &sbuf, "ResourceBlock", buffer, sizeof( buffer ));
++	MSG_Init( &sbuf, "ResourceBlock", buffer, MAX_INIT_MSG );
+ 	MSG_BeginClientCmd( &sbuf, clc_resourcelist );
+ 	MSG_WriteShort( &sbuf, count );
+ 
 @@ -2140,7 +2140,11 @@ static void CL_ParseCvarValue( sizebuf_t *msg, const qboolean ext, const connpro
  	if( proto == PROTO_GOLDSRC_STEAM )
  	{
@@ -437,7 +530,7 @@ index 930c19bd..0888b75a 100644
  
  	if( !response )
 diff --git a/engine/common/cmd.c b/engine/common/cmd.c
-index 0739ae9e..54a7390a 100644
+index 0739ae9e..4ed1708f 100644
 --- a/engine/common/cmd.c
 +++ b/engine/common/cmd.c
 @@ -573,7 +573,7 @@ will point into this temporary buffer.
@@ -445,21 +538,48 @@ index 0739ae9e..54a7390a 100644
  void Cmd_TokenizeString( const char *text )
  {
 -	char	cmd_token[MAX_CMD_BUFFER];
-+	BIG_LOCAL char	cmd_token[MAX_CMD_BUFFER];
++	BIG_LOCAL( char, cmd_token, MAX_CMD_BUFFER );
  
  	// clear the args from the last string
  	for( int i = 0; i < cmd_argc; i++ )
+@@ -608,7 +608,7 @@ void Cmd_TokenizeString( const char *text )
+ 		case 1: cmd_args = text; break;
+ 		}
+ 
+-		text = COM_ParseFileSafe( (char*)text, cmd_token, sizeof( cmd_token ), PFILE_IGNOREBRACKET, NULL, NULL );
++		text = COM_ParseFileSafe( (char*)text, cmd_token, MAX_CMD_BUFFER, PFILE_IGNOREBRACKET, NULL, NULL );
+ 
+ 		if( !text ) return;
+ 
 @@ -987,7 +987,7 @@ so when they are typed in at the console, they will need to be forwarded.
  #if !XASH_DEDICATED
  void Cmd_ForwardToServer( void )
  {
 -	char str[MAX_CMD_BUFFER];
-+	BIG_LOCAL char str[MAX_CMD_BUFFER];
++	BIG_LOCAL( char, str, MAX_CMD_BUFFER );
  
  	if( cls.demoplayback )
  	{
+@@ -1008,13 +1008,13 @@ void Cmd_ForwardToServer( void )
+ 	str[0] = 0;
+ 	if( Q_stricmp( Cmd_Argv( 0 ), "cmd" ))
+ 	{
+-		Q_strncat( str, Cmd_Argv( 0 ), sizeof( str ));
+-		Q_strncat( str, " ", sizeof( str ));
++		Q_strncat( str, Cmd_Argv( 0 ), MAX_CMD_BUFFER );
++		Q_strncat( str, " ", MAX_CMD_BUFFER );
+ 	}
+ 
+ 	if( Cmd_Argc() > 1 )
+-		Q_strncat( str, Cmd_Args( ), sizeof( str ));
+-	else Q_strncat( str, "\n", sizeof( str ));
++		Q_strncat( str, Cmd_Args( ), MAX_CMD_BUFFER );
++	else Q_strncat( str, "\n", MAX_CMD_BUFFER );
+ 
+ 	MSG_WriteString( &cls.netchan.message, str );
+ }
 diff --git a/engine/common/common.c b/engine/common/common.c
-index 3179c79d..571d2b6a 100644
+index 3179c79d..da9a9b9f 100644
 --- a/engine/common/common.c
 +++ b/engine/common/common.c
 @@ -284,9 +284,16 @@ static byte *LZSS_CompressNoAlloc( lzss_state_t *state, byte *pInput, int input_
@@ -480,11 +600,56 @@ index 3179c79d..571d2b6a 100644
  	memset( state->hash_node, 0, state->window_size * sizeof( lzss_node_t ));
  
  	while( input_length > 0 )
+@@ -645,6 +652,44 @@ int GAME_EXPORT COM_SaveFile( const char *filename, const void *data, int len )
+ 	return FS_WriteFile( filename, data, len );
+ }
+ 
++#if XASH_ESP32
++/*
++=============
++Host_PushBigLocal
++
++room for a BIG_LOCAL, until the function that has it returns. Only for the main task
++=============
++*/
++static byte	big_locals[384 * 1024];
++static size_t	big_locals_used;
++
++void *Host_PushBigLocal( size_t size )
++{
++	size = ( size + 15 ) & ~(size_t)15;
++
++	if( size > sizeof( big_locals ) - big_locals_used )
++		return Mem_Malloc( host.mempool, size );
++
++	void *data = &big_locals[big_locals_used];
++	big_locals_used += size;
++	return data;
++}
++
++void Host_PopBigLocal( const void *local )
++{
++	byte *data = *(byte *const *)local;
++
++	if( data >= big_locals && data < big_locals + sizeof( big_locals ))
++		big_locals_used = data - big_locals;
++	else Mem_Free( data );
++}
++
++void Host_ResetBigLocals( void )
++{
++	big_locals_used = 0; // the functions that had them were left with longjmp
++}
++#endif
++
+ /*
+ =============
+ COM_FreeFile
 diff --git a/engine/common/common.h b/engine/common/common.h
-index 7db72247..be62bd7f 100644
+index 7db72247..6a609282 100644
 --- a/engine/common/common.h
 +++ b/engine/common/common.h
-@@ -128,9 +128,20 @@ typedef enum instance_e
+@@ -128,9 +128,24 @@ typedef enum instance_e
  #elif XASH_LOW_MEMORY == 2
  #define MAX_DECALS		256	// touching TE_DECAL messages, etc
  #define MAX_STATIC_ENTITIES	32	// static entities that moved on the client when level is spawn
@@ -494,56 +659,219 @@ index 7db72247..be62bd7f 100644
  #endif
  
  #define MAX_SERVERINFO_STRING 512  // server handles too many settings. expand to 1024?
-+// for the network buffers of 32 to 64 KB in functions that never call themselves: the main task's stack
-+// on ESP32 is smaller than two of them
++// for the buffers of 32 to 64 KB that functions keep only while they run: the main task's stack on ESP32 is
++// smaller than two of them, so there they come from an area of their own. sizeof( name ) doesn't work on them
 +#if XASH_ESP32
-+#define BIG_LOCAL static
++#define BIG_LOCAL( type, name, count ) \
++	type *const name __attribute__(( cleanup( Host_PopBigLocal ))) = Host_PushBigLocal( sizeof( type ) * ( count ))
++void *Host_PushBigLocal( size_t size );
++void Host_PopBigLocal( const void *local );
++void Host_ResetBigLocals( void );
 +#else
-+#define BIG_LOCAL
++#define BIG_LOCAL( type, name, count ) type name[count]
 +#endif
 +
  #define MAX_PRINT_MSG         8192 // how many symbols can handle single call of Con_Printf or Con_DPrintf
  #define MAX_TOKEN             2048 // parse token length
  #define MAX_USERMSG_LENGTH    2048 // don't modify it's relies on a client-side definitions
+@@ -581,6 +596,9 @@ void Host_ShutdownWithReason( const char *reason );
+ int EXPORT Host_Main( int argc, char **argv, const char *progname, int bChangeGame, pfnChangeGame func );
+ void Host_EndGame( qboolean abort, const char *message, ... ) FORMAT_CHECK( 2 );
+ void Host_AbortCurrentFrame( void ) NORETURN;
++#if XASH_LOW_MEMORY >= 3
++qboolean Host_InFrame( void );
++#endif
+ void Host_WriteServerConfig( const char *name );
+ void Host_WriteOpenGLConfig( void );
+ void Host_WriteVideoConfig( void );
+@@ -627,6 +645,7 @@ void SV_Shutdown( const char *finalmsg );
+ void SV_ShutdownFilter( void );
+ void Host_ServerFrame( void );
+ qboolean SV_Active( void );
++void SV_UnloadProgs( void );
+ 
+ /*
+ ==============================================================
+diff --git a/engine/common/host_state.c b/engine/common/host_state.c
+index 0a962021..ce63e22c 100644
+--- a/engine/common/host_state.c
++++ b/engine/common/host_state.c
+@@ -180,6 +180,13 @@ static void Host_RunFrame( double time )
+ 	}
+ }
+ 
++#if XASH_LOW_MEMORY >= 3
++qboolean Host_InFrame( void )
++{
++	return g_inframe;
++}
++#endif
++
+ /*
+ ================
+ Host_AbortCurrentFrame
+@@ -203,6 +210,9 @@ void COM_Frame( double time )
+ 	if( setjmp( g_abortframe ))
+ 	{
+ 		g_inframe = false;
++#if XASH_ESP32
++		Host_ResetBigLocals();
++#endif
+ 		return;
+ 	}
+ 
 diff --git a/engine/common/http/net_http_xash.c b/engine/common/http/net_http_xash.c
-index f5e048e5..ad4fadd3 100644
+index f5e048e5..a95b199c 100644
 --- a/engine/common/http/net_http_xash.c
 +++ b/engine/common/http/net_http_xash.c
-@@ -1007,7 +1007,7 @@ process incoming data
+@@ -1007,14 +1007,14 @@ process incoming data
  */
  static int HTTP_FileProcessStream( httpfile_t *curfile )
  {
 -	char buf[MAX_HTTP_BUFFER_SIZE + 1];
-+	BIG_LOCAL char buf[MAX_HTTP_BUFFER_SIZE + 1];
++	BIG_LOCAL( char, buf, MAX_HTTP_BUFFER_SIZE + 1 );
  	char *begin = 0;
  	int res;
  
+ 	// if we got there, we are receiving data
+ 	while( 1 )
+ 	{
+-		int rlen = sizeof( buf ) - curfile->header_size - 1;
++		int rlen = ( MAX_HTTP_BUFFER_SIZE + 1 ) - curfile->header_size - 1;
+ 
+ 		if( curfile->tls )
+ 			res = HTTP_TlsRecv( curfile->tls, buf, rlen );
+@@ -1028,7 +1028,7 @@ static int HTTP_FileProcessStream( httpfile_t *curfile )
+ 
+ 		if( !curfile->got_response ) // Response still not received
+ 		{
+-			if( curfile->header_size + res + 1 > sizeof( buf ))
++			if( curfile->header_size + res + 1 > ( MAX_HTTP_BUFFER_SIZE + 1 ))
+ 			{
+ 				Con_Reportf( S_ERROR "Header too big, the size is %d\n", curfile->header_size );
+ 				HTTP_FreeFile( curfile, true );
 diff --git a/engine/common/mod_bmodel.c b/engine/common/mod_bmodel.c
-index bf759907..f4a97ff7 100644
+index bf759907..09ba8ab8 100644
 --- a/engine/common/mod_bmodel.c
 +++ b/engine/common/mod_bmodel.c
-@@ -661,6 +661,20 @@ static int Mod_LoadTextureFromWadList( wadentry_t *list, int count, const char *
+@@ -661,6 +661,27 @@ static int Mod_LoadTextureFromWadList( wadentry_t *list, int count, const char *
  	return -1;
  }
  
 +#if XASH_LOW_MEMORY >= 3
-+rgbdata_t *Mod_ReadWadTexture( const char *path )
++byte *Mod_ReadWadTexture( const char *path, fs_offset_t *size )
 +{
-+	wadentry_t wad = { 0 };
-+	string name;
-+	rgbdata_t *pic = NULL;
++	string wad, file;
++	searchpath_t *sp = NULL;
 +
-+	COM_ExtractFilePath( path, wad.name );
-+	COM_FileBase( path, name, sizeof( name ));
-+	Mod_LoadTextureFromWadList( &wad, 1, name, &pic, NULL, 0 );
-+	return pic;
++	COM_ExtractFilePath( path, wad );
++	Q_strncpy( file, COM_FileWithoutPath( path ), sizeof( file ));
++
++	while(( sp = g_fsapi.GetArchiveByName( wad, sp )))
++	{
++		const int pack_ind = g_fsapi.FindFileInArchive( sp, file, NULL, 0 );
++
++		if( pack_ind >= 0 )
++			return g_fsapi.LoadFileFromArchive( sp, file, pack_ind, size, false );
++	}
++
++	return NULL;
 +}
 +#endif
 +
  static fs_offset_t Mod_CalculateMipTexSize( const mip_t *mt, qboolean palette )
  {
  	if( !mt )
-@@ -2868,6 +2882,27 @@ static void Mod_LoadTextureData( model_t *mod, dbspmodel_t *bmod, int textureInd
+@@ -1449,7 +1470,7 @@ Mod_GetFaceContents
+ determine face contents by name
+ ==================
+ */
+-static int Mod_GetFaceContents( const char *name )
++int Mod_GetFaceContents( const char *name )
+ {
+ 	if( !Q_strnicmp( name, "SKY", 3 ))
+ 		return CONTENTS_SKY;
+@@ -1469,6 +1490,7 @@ static int Mod_GetFaceContents( const char *name )
+ 	return CONTENTS_SOLID;
+ }
+ 
++#if XASH_LOW_MEMORY < 3
+ /*
+ ==================
+ Mod_GetFaceContents
+@@ -1507,6 +1529,7 @@ static mvertex_t *Mod_GetVertexByNumber( model_t *mod, int surfedge, const dbspm
+ 		}
+ 	}
+ }
++#endif
+ 
+ /*
+ ==================
+@@ -1699,6 +1722,7 @@ static void Mod_CalcSurfaceExtents( model_t *mod, msurface_t *surf, const dbspmo
+ 	}
+ }
+ 
++#if XASH_LOW_MEMORY < 3
+ /*
+ =================
+ Mod_CalcSurfaceBounds
+@@ -1734,7 +1758,47 @@ static void Mod_CalcSurfaceBounds( model_t *mod, msurface_t *surf, const dbspmod
+ 
+ 	VectorAverage( surf->info->mins, surf->info->maxs, surf->info->origin );
+ }
++#endif
++
++#if XASH_LOW_MEMORY >= 3
++/*
++=================
++Mod_PointInFace
++
++is this point of the face's plane inside it? Stands in for the planes of Mod_CreateFaceBevels,
++which take more memory than the faces
++=================
++*/
++qboolean Mod_PointInFace( const model_t *mod, const msurface_t *surf, const vec3_t point, float epsilon )
++{
++	const qboolean qbsp2 = FBitSet( mod->flags, MODEL_QBSP2 );
++	vec3_t normal;
++
++	if( FBitSet( surf->flags, SURF_PLANEBACK ))
++		VectorNegate( surf->plane->normal, normal );
++	else VectorCopy( surf->plane->normal, normal );
++
++	for( int i = 0; i < surf->numedges; i++ )
++	{
++		const int edge = mod->surfedges[surf->firstedge + i];
++		const int first = edge > 0 ? 0 : 1;
++		const float *v0 = mod->vertexes[qbsp2 ? mod->edges32[abs( edge )].v[first] : mod->edges16[abs( edge )].v[first]].position;
++		const float *v1 = mod->vertexes[qbsp2 ? mod->edges32[abs( edge )].v[!first] : mod->edges16[abs( edge )].v[!first]].position;
++		vec3_t along, out, delta;
++
++		VectorSubtract( v1, v0, along );
++		CrossProduct( normal, along, out );
++		VectorSubtract( point, v0, delta );
+ 
++		// the distance times the length of out
++		const float distance = DotProduct( delta, out );
++		if( distance > 0 && distance * distance > epsilon * epsilon * DotProduct( out, out ))
++			return false;
++	}
++
++	return true;
++}
++#else
+ /*
+ =================
+ Mod_CreateFaceBevels
+@@ -1790,6 +1854,7 @@ static void Mod_CreateFaceBevels( model_t *mod, msurface_t *surf, const dbspmode
+ 		fb->radius = Q_max( radius, fb->radius );
+ 	}
+ }
++#endif
+ 
+ /*
+ =================
+@@ -2868,6 +2933,27 @@ static void Mod_LoadTextureData( model_t *mod, dbspmodel_t *bmod, int textureInd
  #endif // !XASH_DEDICATED
  	}
  
@@ -557,13 +885,13 @@ index bf759907..f4a97ff7 100644
 +		if( wad >= 0 )
 +		{
 +			world.wadlist[wad].usage++;
-+			texture->gl_texturenum = Mod_CacheTexture( texpath, mipTex.width, mipTex.height, 0, 0 );
++			texture->gl_texturenum = Mod_CacheTexture( texpath, mipTex.width, mipTex.height, 0, 0, iswater );
 +		}
 +		else if( mipTex.offsets[0] > 0 )
 +		{
 +			Q_snprintf( texpath, sizeof( texpath ), "#%s:%s.mip", loadstat.name, mipTex.name );
 +			texture->gl_texturenum = Mod_CacheTexture( texpath, mipTex.width, mipTex.height,
-+				mipRaw - (const byte *)bmod->textures, Mod_CalculateMipTexSize( &mipTex, usesCustomPalette ));
++				mipRaw - (const byte *)bmod->textures, Mod_CalculateMipTexSize( &mipTex, usesCustomPalette ), iswater );
 +		}
 +	}
 +#endif
@@ -571,8 +899,47 @@ index bf759907..f4a97ff7 100644
  	// Try WAD texture (force while r_wadtextures is 1)
  	if( !texture->gl_texturenum && (( r_wadtextures.value && world.wadcount > 0 ) || mipTex.offsets[0] <= 0 ))
  	{
+@@ -3350,7 +3436,9 @@ static void Mod_LoadSurfaces( model_t *mod, dbspmodel_t *bmod )
+ 	{
+ 		// setup crosslinks between two parts of msurface_t
+ 		out->info = info;
++#if XASH_LOW_MEMORY < 3
+ 		info->surf = out;
++#endif
+ 
+ 		if( bmod->version == QBSP2_VERSION )
+ 		{
+@@ -3413,9 +3501,11 @@ static void Mod_LoadSurfaces( model_t *mod, dbspmodel_t *bmod )
+ 		if( FBitSet( out->texinfo->flags, TEX_SPECIAL ))
+ 			SetBits( out->flags, SURF_DRAWTILED );
+ 
++#if XASH_LOW_MEMORY < 3
+ 		Mod_CalcSurfaceBounds( mod, out, bmod );
+-		Mod_CalcSurfaceExtents( mod, out, bmod );
+ 		Mod_CreateFaceBevels( mod, out, bmod );
++#endif
++		Mod_CalcSurfaceExtents( mod, out, bmod );
+ 
+ 		// grab the second sample to detect colored lighting
+ 		if( test_lightsize > 0 && lightofs != -1 )
+@@ -3991,6 +4081,7 @@ static void Mod_LoadLighting( model_t *mod, dbspmodel_t *bmod )
+ 			// into three-bytes structs and shadowmap just monochrome
+ 			mod->surfaces[i].samples = mod->lightdata + offset;
+ 
++#if XASH_LOW_MEMORY < 3
+ 			// if deluxemap is present setup it too
+ 			if( bmod->deluxedata_out )
+ 				mod->surfaces[i].info->deluxemap = bmod->deluxedata_out + offset;
+@@ -3998,6 +4089,7 @@ static void Mod_LoadLighting( model_t *mod, dbspmodel_t *bmod )
+ 			// will be used by mods
+ 			if( bmod->shadowdata_out )
+ 				mod->surfaces[i].info->shadowmap = bmod->shadowdata_out + offset;
++#endif
+ 		}
+ 	}
+ }
 diff --git a/engine/common/mod_local.h b/engine/common/mod_local.h
-index 06952ef4..2b5616a0 100644
+index 06952ef4..fbffb23b 100644
 --- a/engine/common/mod_local.h
 +++ b/engine/common/mod_local.h
 @@ -161,6 +161,24 @@ void Mod_NeedCRC( const char *name, qboolean needCRC );
@@ -590,8 +957,8 @@ index 06952ef4..2b5616a0 100644
 +const void *Mod_CacheMainSequence( model_t *mod, int index ); // NULL: in another file
 +void Mod_CacheDropSequence( model_t *mod, int index );
 +qboolean Mod_CacheSpriteSize( const model_t *mod, int frame, int *width, int *height );
-+int Mod_CacheTexture( const char *name, int width, int height, uint32_t offset, uint32_t size ); // from the world's texture lump, size 0: from a wad
-+rgbdata_t *Mod_ReadWadTexture( const char *path ); // mod_bmodel.c
++int Mod_CacheTexture( const char *name, int width, int height, uint32_t offset, uint32_t size, qboolean water ); // from the world's texture lump, size 0: from a wad
++byte *Mod_ReadWadTexture( const char *path, fs_offset_t *size );
 +void Mod_CacheForget( model_t *mod );
 +void Mod_CacheEmpty( void );
 +void Mod_StudioFindBounds( model_t *mod ); // mod_studio.c
@@ -862,7 +1229,7 @@ index b2224880..fa32bca2 100644
  		return NULL;
  
 diff --git a/engine/common/net_chan.c b/engine/common/net_chan.c
-index 68809185..7381eae4 100644
+index 68809185..08972e40 100644
 --- a/engine/common/net_chan.c
 +++ b/engine/common/net_chan.c
 @@ -28,7 +28,30 @@ GNU General Public License for more details.
@@ -901,7 +1268,7 @@ index 68809185..7381eae4 100644
  	{
  #if !XASH_DEDICATED
 -		byte pbOut[0x10000];
-+		BIG_LOCAL byte pbOut[0x10000];
++		BIG_LOCAL( byte, pbOut, 0x10000 );
  		uint uSourceSize = MSG_GetNumBytesWritten( msg );
  		uint uCompressedSize = MSG_GetNumBytesWritten( msg ) - 4;
 -		if( BZ2_bzBuffToBuffCompress( pbOut, &uCompressedSize, MSG_GetData( msg ), uSourceSize, 9, 0, 30 ) == BZ_OK )
@@ -932,21 +1299,33 @@ index 68809185..7381eae4 100644
  	{
  #if !XASH_DEDICATED
 -		byte buf[0x10000];
-+		BIG_LOCAL byte buf[0x10000];
- 		uint uDecompressedLen = Q_min( sizeof( buf ), MSG_GetMaxBytes( msg ));
+-		uint uDecompressedLen = Q_min( sizeof( buf ), MSG_GetMaxBytes( msg ));
++		BIG_LOCAL( byte, buf, 0x10000 );
++		uint uDecompressedLen = Q_min( 0x10000, MSG_GetMaxBytes( msg ));
 +		Netchan_FitBZ2Block( MSG_GetData( msg ) + 4, size - 4, uDecompressedLen );
  		int bz2_err = BZ2_bzBuffToBuffDecompress( buf, &uDecompressedLen, MSG_GetData( msg ) + 4, size - 4, 1, 0 );
  
  		if( bz2_err != BZ_OK )
-@@ -1174,7 +1198,7 @@ qboolean Netchan_CopyNormalFragments( netchan_t *chan, sizebuf_t *msg, size_t *l
+@@ -1174,16 +1198,16 @@ qboolean Netchan_CopyNormalFragments( netchan_t *chan, sizebuf_t *msg, size_t *l
  	}
  	else if( chan->use_lzss && LZSS_IsCompressed( MSG_GetData( msg ), size ))
  	{
 -		byte buf[NET_MAX_MESSAGE];
-+		BIG_LOCAL byte buf[NET_MAX_MESSAGE];
++		BIG_LOCAL( byte, buf, NET_MAX_MESSAGE );
  		uint uDecompressedLen = LZSS_GetActualSize( MSG_GetData( msg ), size );
  
- 		if( uDecompressedLen == 0 || uDecompressedLen > sizeof( buf ))
+-		if( uDecompressedLen == 0 || uDecompressedLen > sizeof( buf ))
++		if( uDecompressedLen == 0 || uDecompressedLen > 0x10000)
+ 		{
+ 			Con_Printf( S_ERROR "LZSS fragment uncompressed size out of range: %u\n", uDecompressedLen );
+ 			return false;
+ 		}
+ 
+-		size = LZSS_Decompress( MSG_GetData( msg ), buf, size, sizeof( buf ));
++		size = LZSS_Decompress( MSG_GetData( msg ), buf, size, NET_MAX_MESSAGE );
+ 		memcpy( msg->pData, buf, size );
+ 	}
+ 
 @@ -1323,6 +1347,7 @@ qboolean Netchan_CopyFileFragments( netchan_t *chan, sizebuf_t *msg )
  		byte *uncompressedBuffer = Mem_Calloc( net_mempool, uncompressedSize );
  
@@ -960,7 +1339,7 @@ index 68809185..7381eae4 100644
  void Netchan_TransmitBits( netchan_t *chan, int length, const byte *data )
  {
 -	byte	send_buf[NET_MAX_MESSAGE];
-+	BIG_LOCAL byte	send_buf[NET_MAX_MESSAGE];
++	BIG_LOCAL( byte, send_buf, NET_MAX_MESSAGE );
  	qboolean	send_reliable_fragment;
  	qboolean	send_reliable;
  	sizebuf_t	send;
@@ -969,38 +1348,128 @@ index 68809185..7381eae4 100644
  				if( pbuf->isfile && !pbuf->isbuffer )
  				{
 -					byte	filebuffer[NET_MAX_FRAGMENT];
-+					BIG_LOCAL byte	filebuffer[NET_MAX_FRAGMENT];
++					BIG_LOCAL( byte, filebuffer, NET_MAX_FRAGMENT );
  					file_t	*file;
  
  					if( pbuf->iscompressed )
+@@ -1688,8 +1713,8 @@ void Netchan_TransmitBits( netchan_t *chan, int length, const byte *data )
+ 		}
+ 	}
+ 
+-	memset( send_buf, 0, sizeof( send_buf ));
+-	MSG_Init( &send, "NetSend", send_buf, sizeof( send_buf ));
++	memset( send_buf, 0, NET_MAX_MESSAGE );
++	MSG_Init( &send, "NetSend", send_buf, NET_MAX_MESSAGE );
+ 
+ 	// prepare the packet header
+ 	uint w1 = chan->outgoing_sequence | (((uint)send_reliable ) << 31);
 @@ -2007,7 +2032,7 @@ qboolean Netchan_Process( netchan_t *chan, sizebuf_t *msg )
  
  				if( pbuf )
  				{
 -					byte	buffer[NET_MAX_FRAGMENT];
-+					BIG_LOCAL byte	buffer[NET_MAX_FRAGMENT];
++					BIG_LOCAL( byte, buffer, NET_MAX_FRAGMENT );
  					sizebuf_t	temp;
  
  					int size = MSG_GetNumBitsRead( msg ) + frag_offset[i];
+@@ -2017,7 +2042,7 @@ qboolean Netchan_Process( netchan_t *chan, sizebuf_t *msg )
+ 					MSG_Clear( &pbuf->frag_message );
+ 
+ 					MSG_StartReading( &temp, msg->pData, MSG_GetMaxBytes( msg ), size, -1 );
+-					MSG_ReadBits( &temp, buffer, sizeof( buffer ), bits );
++					MSG_ReadBits( &temp, buffer, NET_MAX_FRAGMENT, bits );
+ 					MSG_WriteBits( &pbuf->frag_message, buffer, bits );
+ 				}
+ 
 diff --git a/engine/common/net_ws.c b/engine/common/net_ws.c
-index 80326566..a504aac8 100644
+index 80326566..0ea3be21 100644
 --- a/engine/common/net_ws.c
 +++ b/engine/common/net_ws.c
-@@ -1344,7 +1344,7 @@ queue normal and lagged packets
+@@ -42,7 +42,11 @@ static const uint8_t k_ipv6Bytes_LinkLocalAllNodes[16] =
+ 
+ typedef struct
+ {
++#if XASH_LOW_MEMORY >= 3
++	byte		*data;	// as long as the message
++#else
+ 	byte		data[NET_MAX_MESSAGE];
++#endif
+ 	int		datalen;
+ } net_loopmsg_t;
+ 
+@@ -975,6 +979,14 @@ LOOPBACK BUFFERS FOR LOCAL PLAYER
+ 
+ =============================================================================
+ */
++static void NET_FreeLoopMessage( net_loopmsg_t *msg )
++{
++#if XASH_LOW_MEMORY >= 3
++	if( msg->data ) Mem_Free( msg->data );
++	msg->data = NULL;
++#endif
++}
++
+ /*
+ ====================
+ NET_GetLoopPacket
+@@ -997,6 +1009,7 @@ static qboolean NET_GetLoopPacket( netsrc_t sock, netadr_t *from, byte *data, si
+ 
+ 	memcpy( data, loop->msgs[i].data, loop->msgs[i].datalen );
+ 	*length = loop->msgs[i].datalen;
++	NET_FreeLoopMessage( &loop->msgs[i] );
+ 
+ 	memset( from, 0, sizeof( *from ));
+ 	NET_NetadrSetType( from, NA_LOOPBACK );
+@@ -1016,6 +1029,10 @@ static void NET_SendLoopPacket( netsrc_t sock, size_t length, const void *data,
+ 	int i = loop->send & MASK_LOOPBACK;
+ 	loop->send++;
+ 
++#if XASH_LOW_MEMORY >= 3
++	NET_FreeLoopMessage( &loop->msgs[i] );
++	loop->msgs[i].data = Mem_Malloc( host.mempool, Q_max( length, 1 ));
++#endif
+ 	memcpy( loop->msgs[i].data, data, length );
+ 	loop->msgs[i].datalen = length;
+ }
+@@ -1027,8 +1044,12 @@ NET_ClearLoopback
+ */
+ static void NET_ClearLoopback( void )
+ {
+-	net.loopbacks[0].send = net.loopbacks[0].get = 0;
+-	net.loopbacks[1].send = net.loopbacks[1].get = 0;
++	for( int i = 0; i < NS_COUNT; i++ )
++	{
++		for( int j = 0; j < MAX_LOOPBACK; j++ )
++			NET_FreeLoopMessage( &net.loopbacks[i].msgs[j] );
++		net.loopbacks[i].send = net.loopbacks[i].get = 0;
++	}
+ }
+ 
+ /*
+@@ -1344,7 +1365,7 @@ queue normal and lagged packets
  */
  static qboolean NET_QueuePacket( int net_socket, netsrc_t sock, netadr_t *from, byte *data, size_t *length )
  {
 -	byte		buf[NET_MAX_FRAGMENT];
-+	BIG_LOCAL byte	buf[NET_MAX_FRAGMENT];
++	BIG_LOCAL( byte, buf, NET_MAX_FRAGMENT );
  	struct sockaddr_storage	addr = { 0 };
  
  	*length = 0;
-@@ -1459,7 +1459,7 @@ static int NET_SendLong( netsrc_t sock, int net_socket, const char *buf, size_t
+@@ -1353,7 +1374,7 @@ static qboolean NET_QueuePacket( int net_socket, netsrc_t sock, netadr_t *from,
+ 		return NET_LagPacket( false, sock, from, length, data );
+ 
+ 	WSAsize_t addr_len = sizeof( addr );
+-	int ret = recvfrom( net_socket, buf, sizeof( buf ), 0, (struct sockaddr *)&addr, &addr_len );
++	int ret = recvfrom( net_socket, buf, NET_MAX_FRAGMENT, 0, (struct sockaddr *)&addr, &addr_len );
+ 
+ 	NET_SockadrToNetadr( &addr, from );
+ 
+@@ -1459,7 +1480,7 @@ static int NET_SendLong( netsrc_t sock, int net_socket, const char *buf, size_t
  	// do we need to break this packet up?
  	if( splitsize > sizeof( SPLITPACKET ) && sock == NS_SERVER && len > splitsize )
  	{
 -		char		packet[SPLITPACKET_MAX_SIZE];
-+		BIG_LOCAL char	packet[SPLITPACKET_MAX_SIZE];
++		BIG_LOCAL( char, packet, SPLITPACKET_MAX_SIZE );
  		int body_size = splitsize - sizeof( SPLITPACKET );
  
  		net.sequence_number++;
@@ -1036,6 +1505,85 @@ index 1c55fd52..0c778900 100644
  #endif
  
  /*
+diff --git a/engine/common/pm_local.h b/engine/common/pm_local.h
+index 128794c3..6e974f1d 100644
+--- a/engine/common/pm_local.h
++++ b/engine/common/pm_local.h
+@@ -87,4 +87,12 @@ msurface_t *PM_RecursiveSurfCheck( model_t *model, mnode_t *node, vec3_t p1, vec
+ msurface_t *PM_TraceSurface( physent_t *pe, vec3_t start, vec3_t end );
+ int PM_TestLineExt( playermove_t *pmove, physent_t *ents, int numents, const vec3_t start, const vec3_t end, int flags );
+ 
++//
++// mod_bmodel.c
++//
++int Mod_GetFaceContents( const char *name );
++#if XASH_LOW_MEMORY >= 3
++qboolean Mod_PointInFace( const model_t *mod, const msurface_t *surf, const vec3_t point, float epsilon );
++#endif
++
+ #endif//PM_LOCAL_H
+diff --git a/engine/common/pm_surface.c b/engine/common/pm_surface.c
+index d04c9398..33448f5d 100644
+--- a/engine/common/pm_surface.c
++++ b/engine/common/pm_surface.c
+@@ -51,12 +51,17 @@ fence texture testing
+ */
+ static int PM_SampleMiptex( const msurface_t *surf, const vec3_t point )
+ {
+-	mextrasurf_t	*info = surf->info;
+-	mfacebevel_t	*fb = info->bevel;
+ 	int		contents;
+ 
+ 	// fill the default contents
++#if XASH_LOW_MEMORY >= 3
++	if( surf->texinfo && surf->texinfo->texture )
++		contents = Mod_GetFaceContents( surf->texinfo->texture->name );
++#else
++	mextrasurf_t	*info = surf->info;
++	mfacebevel_t	*fb = info->bevel;
+ 	if( fb ) contents = fb->contents;
++#endif
+ 	else contents = CONTENTS_SOLID;
+ 
+ 	if( !surf->texinfo || !surf->texinfo->texture )
+@@ -137,6 +142,10 @@ msurface_t *PM_RecursiveSurfCheck( model_t *mod, mnode_t *node, vec3_t p1, vec3_
+ 	for( int i = 0; i < numsurfaces; i++ )
+ 	{
+ 		msurface_t	*surf = &mod->surfaces[firstsurface + i];
++#if XASH_LOW_MEMORY >= 3
++		if( !Mod_PointInFace( mod, surf, mid, FRAC_EPSILON ))
++			continue;
++#else
+ 		mextrasurf_t	*info = surf->info;
+ 		mfacebevel_t	*fb = info->bevel;
+ 		vec3_t		delta;
+@@ -156,6 +165,7 @@ msurface_t *PM_RecursiveSurfCheck( model_t *mod, mnode_t *node, vec3_t p1, vec3_
+ 
+ 		if( j != fb->numedges )
+ 			continue; // we are outside the bounds of the facet
++#endif
+ 
+ 		// hit the surface
+ 		int contents = PM_SampleMiptex( surf, mid );
+@@ -264,6 +274,10 @@ static int PM_TestLine_r( model_t *mod, mnode_t *node, vec_t p1f, vec_t p2f, con
+ 	for( int i = 0; i < numsurfaces; i++ )
+ 	{
+ 		msurface_t	*surf = &mod->surfaces[firstsurface + i];
++#if XASH_LOW_MEMORY >= 3
++		if( !Mod_PointInFace( mod, surf, mid, FRAC_EPSILON ))
++			continue;
++#else
+ 		mextrasurf_t	*info = surf->info;
+ 		mfacebevel_t	*fb = info->bevel;
+ 		vec3_t		delta;
+@@ -283,6 +297,7 @@ static int PM_TestLine_r( model_t *mod, mnode_t *node, vec_t p1f, vec_t p2f, con
+ 
+ 		if( j != fb->numedges )
+ 			continue; // we are outside the bounds of the facet
++#endif
+ 
+ 		// hit the surface
+ 		int contents = PM_SampleMiptex( surf, mid );
 diff --git a/engine/common/protocol.h b/engine/common/protocol.h
 index 9472c42d..6a30c2a4 100644
 --- a/engine/common/protocol.h
@@ -1067,6 +1615,63 @@ index 9472c42d..6a30c2a4 100644
  #endif
  
  // Quake1 Protocol
+diff --git a/engine/common/zone.c b/engine/common/zone.c
+index a0d9c23d..7784bdda 100644
+--- a/engine/common/zone.c
++++ b/engine/common/zone.c
+@@ -236,6 +236,16 @@ static qboolean Mem_CheckAllocHeaderSmall( const char *func, const memheader_sma
+ 	return true;
+ }
+ 
++static void Mem_Exhausted( const char *func, size_t size, const char *filename, int fileline )
++{
++#if XASH_LOW_MEMORY >= 3
++	// too large a level: leave it and stay in the program
++	if( Host_InFrame( ))
++		Host_Error( "Not enough memory: %s for %s:%i\n", Q_memprint( size ), COM_FileWithoutPath( filename ), fileline );
++#endif
++	Sys_Error( "%s: out of memory (alloc size %s at %s:%i)\n", func, Q_memprint( size ), filename, fileline );
++}
++
+ void *_Mem_Alloc( poolhandle_t poolptr, size_t size, qboolean clear, const char *filename, int fileline )
+ {
+ 	if( size <= 0 )
+@@ -258,7 +268,7 @@ void *_Mem_Alloc( poolhandle_t poolptr, size_t size, qboolean clear, const char
+ 
+ 		if( mem == NULL )
+ 		{
+-			Sys_Error( "%s: out of memory (alloc size %s at %s:%i)\n", __func__, Q_memprint( size ), filename, fileline );
++			Mem_Exhausted( __func__, size, filename, fileline );
+ 			return NULL;
+ 		}
+ 
+@@ -278,7 +288,7 @@ void *_Mem_Alloc( poolhandle_t poolptr, size_t size, qboolean clear, const char
+ 
+ 		if( mem == NULL )
+ 		{
+-			Sys_Error( "%s: out of memory (alloc size %s at %s:%i)\n", __func__, Q_memprint( size ), filename, fileline );
++			Mem_Exhausted( __func__, size, filename, fileline );
+ 			return NULL;
+ 		}
+ 
+@@ -424,7 +434,7 @@ void *_Mem_Realloc( poolhandle_t poolptr, void *data, size_t size, qboolean clea
+ 
+ 		if( mem == NULL )
+ 		{
+-			Sys_Error( "%s: out of memory (alloc size %s at %s:%i)\n", __func__, Q_memprint( size ), filename, fileline );
++			Mem_Exhausted( __func__, size, filename, fileline );
+ 			return NULL;
+ 		}
+ 
+@@ -467,7 +477,7 @@ void *_Mem_Realloc( poolhandle_t poolptr, void *data, size_t size, qboolean clea
+ 
+ 		if( mem == NULL )
+ 		{
+-			Sys_Error( "%s: out of memory (alloc size %s at %s:%i)\n", __func__, Q_memprint( size ), filename, fileline );
++			Mem_Exhausted( __func__, size, filename, fileline );
+ 			return NULL;
+ 		}
+ 
 diff --git a/engine/platform/platform.h b/engine/platform/platform.h
 index 30b854ad..dc6fbfff 100644
 --- a/engine/platform/platform.h
@@ -1139,43 +1744,185 @@ index 30b854ad..dc6fbfff 100644
  int Platform_JoyInit( void ); // returns number of connected gamepads, negative if error
  void Platform_JoyShutdown( void );
  void Platform_CalibrateGamepadGyro( void );
+diff --git a/engine/server/server.h b/engine/server/server.h
+index d61e51bd..c183dcd3 100644
+--- a/engine/server/server.h
++++ b/engine/server/server.h
+@@ -127,6 +127,12 @@ typedef struct
+ 	file_t		*file;
+ } server_log_t;
+ 
++#if XASH_LOW_MEMORY >= 3 // in server_data_t, which exists only while the server module is loaded
++#define SV_ARRAY( type, name, count ) type ( *name )
++#else
++#define SV_ARRAY( type, name, count ) type name[count]
++#endif
++
+ typedef struct server_s
+ {
+ 	sv_state_t	state;		// precache commands are only valid during load
+@@ -149,43 +155,43 @@ typedef struct server_s
+ 	double		lastchecktime;
+ 	int		lastcheck;	// number of last checked client
+ 
+-	char		model_precache[MAX_MODELS][MAX_QPATH];
+-	char		sound_precache[MAX_SOUNDS][MAX_QPATH];
+-	char		files_precache[MAX_CUSTOM][MAX_QPATH];
+-	char		event_precache[MAX_EVENTS][MAX_QPATH];
++	SV_ARRAY( char, model_precache, MAX_MODELS )[MAX_QPATH];
++	SV_ARRAY( char, sound_precache, MAX_SOUNDS )[MAX_QPATH];
++	SV_ARRAY( char, files_precache, MAX_CUSTOM )[MAX_QPATH];
++	SV_ARRAY( char, event_precache, MAX_EVENTS )[MAX_QPATH];
+ 	byte		model_precache_flags[MAX_MODELS];
+ 	model_t		*models[MAX_MODELS];
+ 	int		num_static_entities;
+ 
+ 	// run local lightstyles to let SV_LightPoint grab the actual information
+-	lightstyle_t	lightstyles[MAX_LIGHTSTYLES];
++	SV_ARRAY( lightstyle_t, lightstyles, MAX_LIGHTSTYLES );
+ 
+-	consistency_t	consistency_list[MAX_MODELS];
+-	resource_t	resources[MAX_RESOURCES];
++	SV_ARRAY( consistency_t, consistency_list, MAX_MODELS );
++	SV_ARRAY( resource_t, resources, MAX_RESOURCES );
+ 	int		num_consistency;	// typically check model bounds on this
+ 	int		num_resources;
+ 
+-	sv_baseline_t	instanced[MAX_CUSTOM_BASELINES];	// instanced baselines
++	SV_ARRAY( sv_baseline_t, instanced, MAX_CUSTOM_BASELINES );	// instanced baselines
+ 	int		last_valid_baseline;// all the entities with number more than that was created in-game and doesn't have the baseline
+ 	int		num_instanced;
+ 
+ 	// unreliable data to send to clients.
+ 	sizebuf_t		datagram;
+-	byte		datagram_buf[MAX_DATAGRAM];
++	SV_ARRAY( byte, datagram_buf, MAX_DATAGRAM );
+ 
+ 	// reliable data to send to clients.
+ 	sizebuf_t		reliable_datagram;	// copied to all clients at end of frame
+-	byte		reliable_datagram_buf[MAX_DATAGRAM];
++	SV_ARRAY( byte, reliable_datagram_buf, MAX_DATAGRAM );
+ 
+ 	// the multicast buffer is used to send a message to a set of clients
+ 	sizebuf_t		multicast;
+-	byte		multicast_buf[MAX_MULTICAST];
++	SV_ARRAY( byte, multicast_buf, MAX_MULTICAST );
+ 
+ 	sizebuf_t		signon;
+-	byte		signon_buf[MAX_INIT_MSG];	// need a get to maximum size
++	SV_ARRAY( byte, signon_buf, MAX_INIT_MSG );	// need a get to maximum size
+ 
+ 	sizebuf_t		spec_datagram;
+-	byte		spectator_buf[MAX_MULTICAST];
++	SV_ARRAY( byte, spectator_buf, MAX_MULTICAST );
+ 
+ 	model_t		*worldmodel;	// pointer to world
+ 
+@@ -199,6 +205,26 @@ typedef struct server_s
+ 	int		static_ents_overflow;
+ } server_t;
+ 
++#if XASH_LOW_MEMORY >= 3
++typedef struct server_data_s
++{
++	char		model_precache[MAX_MODELS][MAX_QPATH];
++	char		sound_precache[MAX_SOUNDS][MAX_QPATH];
++	char		files_precache[MAX_CUSTOM][MAX_QPATH];
++	char		event_precache[MAX_EVENTS][MAX_QPATH];
++	consistency_t		consistency_list[MAX_MODELS];
++	resource_t		resources[MAX_RESOURCES];
++	lightstyle_t		lightstyles[MAX_LIGHTSTYLES];
++	sv_baseline_t		instanced[MAX_CUSTOM_BASELINES];
++	byte		datagram_buf[MAX_DATAGRAM];
++	byte		reliable_datagram_buf[MAX_DATAGRAM];
++	byte		multicast_buf[MAX_MULTICAST];
++	byte		signon_buf[MAX_INIT_MSG];
++	byte		spectator_buf[MAX_MULTICAST];
++	playermove_t	pmove;	// the last one: stays when the level ends
++} server_data_t;
++#endif
++
+ typedef struct
+ {
+ 	double		senttime;
+@@ -492,6 +518,8 @@ qboolean SV_ProcessUserAgent( netadr_t from, const char *useragent );
+ // sv_init.c
+ //
+ qboolean SV_InitGame( qboolean silent );
++void SV_ClearState( void );
++void SV_FreeState( void );
+ void SV_ActivateServer( int runPhysics );
+ qboolean SV_SpawnServer( const char *server, const char *startspot, qboolean background );
+ void SV_DeactivateServer( void );
+@@ -614,7 +642,6 @@ void SV_SkipUpdates( void );
+ // sv_game.c
+ //
+ qboolean SV_LoadProgs( const char *name );
+-void SV_UnloadProgs( void );
+ void SV_FreeEdicts( void );
+ edict_t *SV_AllocEdict( void );
+ void SV_FreeEdict( edict_t *pEdict );
 diff --git a/engine/server/sv_client.c b/engine/server/sv_client.c
-index 16a8e669..1aed0e2c 100644
+index 16a8e669..19c36225 100644
 --- a/engine/server/sv_client.c
 +++ b/engine/server/sv_client.c
-@@ -1653,7 +1653,7 @@ This will be sent on the initial connection and upon each server load.
+@@ -1653,14 +1653,14 @@ This will be sent on the initial connection and upon each server load.
  */
  static qboolean SV_New_f( sv_client_t *cl )
  {
 -	byte		msg_buf[MAX_INIT_MSG];
-+	BIG_LOCAL byte	msg_buf[MAX_INIT_MSG];
++	BIG_LOCAL( byte, msg_buf, MAX_INIT_MSG );
  	char		szRejectReason[128];
  	char		szAddress[128];
  	char		szName[32];
-@@ -2082,7 +2082,7 @@ SV_SendRes_f
+ 	sizebuf_t		msg;
+ 
+-	memset( msg_buf, 0, sizeof( msg_buf ));
+-	MSG_Init( &msg, "New", msg_buf, sizeof( msg_buf ));
++	memset( msg_buf, 0, MAX_INIT_MSG );
++	MSG_Init( &msg, "New", msg_buf, MAX_INIT_MSG );
+ 
+ 	if( cl->state != cs_connected )
+ 		return false;
+@@ -2082,14 +2082,14 @@ SV_SendRes_f
  */
  static qboolean SV_SendRes_f( sv_client_t *cl )
  {
 -	byte	buffer[MAX_INIT_MSG];
-+	BIG_LOCAL byte	buffer[MAX_INIT_MSG];
++	BIG_LOCAL( byte, buffer, MAX_INIT_MSG );
  	sizebuf_t	msg;
  
  	if( cl->state != cs_connected )
+ 		return false;
+ 
+-	memset( buffer, 0, sizeof( buffer ));
+-	MSG_Init( &msg, "SendResources", buffer, sizeof( buffer ));
++	memset( buffer, 0, MAX_INIT_MSG );
++	MSG_Init( &msg, "SendResources", buffer, MAX_INIT_MSG );
+ 
+ 	if( svs.maxclients > 1 && FBitSet( cl->flags, FCL_SEND_RESOURCES ))
+ 		return true;
 diff --git a/engine/server/sv_frame.c b/engine/server/sv_frame.c
-index ebbfd368..20555633 100644
+index ebbfd368..cb5e3e7d 100644
 --- a/engine/server/sv_frame.c
 +++ b/engine/server/sv_frame.c
-@@ -673,7 +673,7 @@ SV_SendClientDatagram
+@@ -673,11 +673,11 @@ SV_SendClientDatagram
  */
  static void SV_SendClientDatagram( sv_client_t *cl )
  {
 -	byte	msg_buf[MAX_DATAGRAM];
-+	BIG_LOCAL byte	msg_buf[MAX_DATAGRAM];
++	BIG_LOCAL( byte, msg_buf, MAX_DATAGRAM );
  	sizebuf_t	msg;
  
- 	memset( msg_buf, 0, sizeof( msg_buf ));
+-	memset( msg_buf, 0, sizeof( msg_buf ));
+-	MSG_Init( &msg, "Datagram", msg_buf, sizeof( msg_buf ));
++	memset( msg_buf, 0, MAX_DATAGRAM );
++	MSG_Init( &msg, "Datagram", msg_buf, MAX_DATAGRAM );
+ 
+ 	// always send servertime at new frame
+ 	MSG_BeginServerCmd( &msg, svc_time );
 diff --git a/engine/server/sv_game.c b/engine/server/sv_game.c
-index c8459d1b..be59253b 100644
+index c8459d1b..8ddf99a2 100644
 --- a/engine/server/sv_game.c
 +++ b/engine/server/sv_game.c
 @@ -603,7 +603,7 @@ void SV_RestartAmbientSounds( void )
@@ -1183,23 +1930,254 @@ index c8459d1b..be59253b 100644
  	// as it's used only for demos, maybe this could be implemented on client side?
  #if !XASH_DEDICATED
 -	soundlist_t	soundInfo[256];
-+	BIG_LOCAL soundlist_t	soundInfo[256];
++	BIG_LOCAL( soundlist_t, soundInfo, 256 );
  	string		curtrack, looptrack;
  	int		nSounds;
  	int		position;
+@@ -5208,6 +5208,7 @@ void SV_UnloadProgs( void )
+ 	COM_FreeLibrary( svgame.hInstance );
+ 	Mem_FreePool( &svgame.mempool );
+ 	memset( &svgame, 0, sizeof( svgame ));
++	SV_FreeState();
+ }
+ 
+ qboolean SV_LoadProgs( const char *name )
+@@ -5219,14 +5220,18 @@ qboolean SV_LoadProgs( const char *name )
+ 	static NEW_DLL_FUNCTIONS_FN	GiveNewDllFuncs;
+ 	static enginefuncs_t	gpEngfuncs;
+ 	static globalvars_t		gpGlobals;
++#if XASH_LOW_MEMORY < 3
+ 	static playermove_t		gpMove;
++#endif
+ 	qboolean init_entity_api = false;
+ 
+ 	if( svgame.hInstance )
+ 		return true;
+ 
+ 	// fill it in
++#if XASH_LOW_MEMORY < 3
+ 	svgame.pmove = &gpMove;
++#endif
+ 	svgame.globals = &gpGlobals;
+ 	svgame.mempool = Mem_AllocPool( "Server Edicts Zone" );
+ 
+diff --git a/engine/server/sv_init.c b/engine/server/sv_init.c
+index 747c0995..0ef60463 100644
+--- a/engine/server/sv_init.c
++++ b/engine/server/sv_init.c
+@@ -728,6 +728,55 @@ void SV_DeactivateServer( void )
+ 	svgame.globals->mapname = 0;
+ }
+ 
++#if XASH_LOW_MEMORY >= 3
++static server_data_t	*sv_data;
++#endif
++
++/*
++==============
++SV_ClearState
++
++wipe the per-level structure
++==============
++*/
++void SV_ClearState( void )
++{
++	memset( &sv, 0, sizeof( sv ));
++#if XASH_LOW_MEMORY >= 3
++	if( !sv_data ) return;
++	memset( sv_data, 0, offsetof( server_data_t, pmove ));
++	sv.model_precache = sv_data->model_precache;
++	sv.sound_precache = sv_data->sound_precache;
++	sv.files_precache = sv_data->files_precache;
++	sv.event_precache = sv_data->event_precache;
++	sv.consistency_list = sv_data->consistency_list;
++	sv.resources = sv_data->resources;
++	sv.lightstyles = sv_data->lightstyles;
++	sv.instanced = sv_data->instanced;
++	sv.datagram_buf = sv_data->datagram_buf;
++	sv.reliable_datagram_buf = sv_data->reliable_datagram_buf;
++	sv.multicast_buf = sv_data->multicast_buf;
++	sv.signon_buf = sv_data->signon_buf;
++	sv.spectator_buf = sv_data->spectator_buf;
++#endif
++}
++
++/*
++==============
++SV_FreeState
++
++the server module is gone
++==============
++*/
++void SV_FreeState( void )
++{
++#if XASH_LOW_MEMORY >= 3
++	if( sv_data ) Mem_Free( sv_data );
++	sv_data = NULL;
++	SV_ClearState();
++#endif
++}
++
+ /*
+ ==============
+ SV_InitGame
+@@ -747,8 +796,15 @@ qboolean SV_InitGame( qboolean silent )
+ 
+ 	COM_GetCommonLibraryPath( LIBRARY_SERVER, dllpath, sizeof( dllpath ));
+ 
++#if XASH_LOW_MEMORY >= 3
++	sv_data = Mem_Calloc( host.mempool, sizeof( *sv_data ));
++	svgame.pmove = &sv_data->pmove;
++	SV_ClearState();
++#endif
++
+ 	if( !SV_LoadProgs( dllpath ))
+ 	{
++		SV_FreeState();
+ 		if( !silent )
+ 			Sys_Warn( "can't initialize %s: %s\n", dllpath, COM_GetLibraryError( ));
+ 		else
+@@ -984,16 +1040,16 @@ qboolean SV_SpawnServer( const char *mapname, const char *startspot, qboolean ba
+ 		Con_DPrintf( "Spawn Server: %s\n", mapname );
+ 	}
+ 
+-	memset( &sv, 0, sizeof( sv ));	// wipe the entire per-level structure
++	SV_ClearState();	// wipe the entire per-level structure
+ 	sv.time = svgame.globals->time = 1.0f;	// server spawn time it's always 1.0 second
+ 	sv.background = background;
+ 
+ 	// initialize buffers
+-	MSG_Init( &sv.signon, "Signon", sv.signon_buf, sizeof( sv.signon_buf ));
+-	MSG_Init( &sv.multicast, "Multicast", sv.multicast_buf, sizeof( sv.multicast_buf ));
+-	MSG_Init( &sv.datagram, "Datagram", sv.datagram_buf, sizeof( sv.datagram_buf ));
+-	MSG_Init( &sv.reliable_datagram, "Reliable Datagram", sv.reliable_datagram_buf, sizeof( sv.reliable_datagram_buf ));
+-	MSG_Init( &sv.spec_datagram, "Spectator Datagram", sv.spectator_buf, sizeof( sv.spectator_buf ));
++	MSG_Init( &sv.signon, "Signon", sv.signon_buf, MAX_INIT_MSG);
++	MSG_Init( &sv.multicast, "Multicast", sv.multicast_buf, MAX_MULTICAST);
++	MSG_Init( &sv.datagram, "Datagram", sv.datagram_buf, MAX_DATAGRAM);
++	MSG_Init( &sv.reliable_datagram, "Reliable Datagram", sv.reliable_datagram_buf, MAX_DATAGRAM);
++	MSG_Init( &sv.spec_datagram, "Spectator Datagram", sv.spectator_buf, MAX_MULTICAST);
+ 
+ 	// clearing all the baselines
+ 	memset( svs.static_entities, 0, sizeof( entity_state_t ) * MAX_STATIC_ENTITIES );
+diff --git a/engine/server/sv_main.c b/engine/server/sv_main.c
+index f71018ac..b798e63b 100644
+--- a/engine/server/sv_main.c
++++ b/engine/server/sv_main.c
+@@ -1142,7 +1142,7 @@ void SV_Shutdown( const char *finalmsg )
+ 	CL_Drop();
+ 
+ 	// free current level
+-	memset( &sv, 0, sizeof( sv ));
++	SV_ClearState();
+ 
+ 	SV_FreeClients();
+ 	svs.maxclients = 0;
+diff --git a/engine/server/sv_phys.c b/engine/server/sv_phys.c
+index 3d7975a5..d3257798 100644
+--- a/engine/server/sv_phys.c
++++ b/engine/server/sv_phys.c
+@@ -1765,9 +1765,9 @@ static void SV_RunLightStyles( void )
+ 		if( ls->length == 0 )
+ 			ls->value = 1.0f; // disable this light
+ 		else if( ls->length == 1 )
+-			ls->value = ls->map[0] / 12.0f;
++			ls->value = LIGHTSTYLE_MAP( ls, 0 ) / 12.0f;
+ 		else
+-			ls->value = ls->map[ofs % ls->length] / 12.0f;
++			ls->value = LIGHTSTYLE_MAP( ls, ofs % ls->length ) / 12.0f;
+ 	}
+ }
+ 
 diff --git a/engine/server/sv_save.c b/engine/server/sv_save.c
-index 6ae0912f..b02a1b06 100644
+index 6ae0912f..19fcdef8 100644
 --- a/engine/server/sv_save.c
 +++ b/engine/server/sv_save.c
+@@ -1048,7 +1048,7 @@ static void ParseSaveTables( SAVERESTOREDATA *pSaveData, SAVE_HEADER *pHeader, i
+ 	}
+ 
+ 	if( updateGlobals )
+-		memset( sv.lightstyles, 0, sizeof( sv.lightstyles ));
++		memset( sv.lightstyles, 0, sizeof( sv.lightstyles[0] ) * MAX_LIGHTSTYLES );
+ 
+ 	int lightStyleCount = bound( 0, pHeader->lightStyleCount, MAX_LIGHTSTYLES );
+ 
 @@ -1256,7 +1256,7 @@ write out the list of premanent decals for this level
  */
  static qboolean SaveClientState( SAVERESTOREDATA *pSaveData, const char *level, int changelevel )
  {
 -	soundlist_t	soundInfo[MAX_CHANNELS];
-+	BIG_LOCAL soundlist_t	soundInfo[MAX_CHANNELS];
++	BIG_LOCAL( soundlist_t, soundInfo, MAX_CHANNELS );
  	sv_client_t	*cl = svs.clients;
  	char		name[MAX_QPATH];
  	int		i;
+diff --git a/engine/server/sv_world.c b/engine/server/sv_world.c
+index 8ce4de04..3df23d2c 100644
+--- a/engine/server/sv_world.c
++++ b/engine/server/sv_world.c
+@@ -1599,8 +1599,10 @@ void SV_SetLightStyle( int style, const char* s, float f )
+ 	sv.lightstyles[style].time = f;
+ 	sv.lightstyles[style].length = j;
+ 
++#if XASH_LOW_MEMORY < 3
+ 	for( int k = 0; k < j; k++ )
+ 		sv.lightstyles[style].map[k] = (float)(s[k] - 'a');
++#endif
+ 
+ 	if( sv.state != ss_active ) return;
+ 
+diff --git a/ref/common/ref_light.c b/ref/common/ref_light.c
+index 188195b5..11e0a596 100644
+--- a/ref/common/ref_light.c
++++ b/ref/common/ref_light.c
+@@ -57,7 +57,7 @@ void CL_RunLightStyles( lightstyle_t *ls )
+ 		else if( ls[i].length == 1 )
+ 		{
+ 			// single length style so don't bother interpolating
+-			g_lightstylevalue[i] = ls[i].map[0] * 22;
++			g_lightstylevalue[i] = LIGHTSTYLE_MAP( &ls[i], 0 ) * 22;
+ 			continue;
+ 		}
+ 
+@@ -65,7 +65,7 @@ void CL_RunLightStyles( lightstyle_t *ls )
+ 
+ 		if( !ls[i].interp || !cl_lightstyle_lerping->value )
+ 		{
+-			g_lightstylevalue[i] = ls[i].map[flight % ls[i].length] * 22;
++			g_lightstylevalue[i] = LIGHTSTYLE_MAP( &ls[i], flight % ls[i].length ) * 22;
+ 			continue;
+ 		}
+ 
+@@ -75,11 +75,11 @@ void CL_RunLightStyles( lightstyle_t *ls )
+ 
+ 		// interpolate animating light
+ 		// frame just gone
+-		int k = ls[i].map[flight % ls[i].length];
++		int k = LIGHTSTYLE_MAP( &ls[i], flight % ls[i].length );
+ 		float l = (float)( k * 22.0f ) * backlerp;
+ 
+ 		// upcoming frame
+-		k = ls[i].map[clight % ls[i].length];
++		k = LIGHTSTYLE_MAP( &ls[i], clight % ls[i].length );
+ 		l += (float)( k * 22.0f ) * lerpfrac;
+ 
+ 		g_lightstylevalue[i] = (int)l;
+@@ -302,6 +302,7 @@ static qboolean R_RecursiveLightPoint( model_t *model, mnode_t *node, float p1f,
+ 		const color24 *dm = NULL;
+ 		matrix3x4 tbn = { 0 };
+ 
++#if XASH_LOW_MEMORY < 3
+ 		if( surf->info->deluxemap )
+ 		{
+ 			vec3_t	faceNormal;
+@@ -326,6 +327,7 @@ static qboolean R_RecursiveLightPoint( model_t *model, mnode_t *node, float p1f,
+ 			VectorNormalize( tbn[1] );
+ 			VectorNormalize( tbn[2] );
+ 		}
++#endif
+ 
+ 		int size = smax * tmax;
+ 
 diff --git a/ref/soft/r_sprite.c b/ref/soft/r_sprite.c
 index 3d0f609d..ef54285a 100644
 --- a/ref/soft/r_sprite.c

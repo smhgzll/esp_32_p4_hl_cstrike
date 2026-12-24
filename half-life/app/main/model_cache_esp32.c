@@ -17,6 +17,8 @@
 #include "platform.h"
 #include "sprite.h"
 #include "studio.h"
+#include "wadfile.h"
+#include "imagelib/imagelib.h"
 #include "esp_heap_caps.h"
 #include "xash_esp32.h"
 #include <stdlib.h>
@@ -47,6 +49,7 @@ typedef struct { uint32_t offset, size, group; } source;
 typedef struct {
     uint32_t used, frame, offset, size;
     enum { NOT_CACHED, PRESENT, DROPPED } state;
+    bool water;
 } picture;
 
 static slot slots[MAX_MODELS + MAX_CLIENT_SPRITES];
@@ -642,30 +645,67 @@ static bool load_sprite(model_t *mod, bool *memory)
 
 /* ---- Textures of the map */
 
-int Mod_CacheTexture(const char *name, int width, int height, uint32_t offset, uint32_t size)
+int Mod_CacheTexture(const char *name, int width, int height, uint32_t offset, uint32_t size, qboolean water)
 {
     const int texnum = ref.dllFuncs.GL_CreateTexture(name, width, height, NULL, 0);
-    if (texnum > 0 && texnum < MAX_TEXTURES) pictures[texnum] = (picture){0, 0, offset, size, DROPPED};
+    if (texnum > 0 && texnum < MAX_TEXTURES) pictures[texnum] = (picture){0, 0, offset, size, DROPPED, water};
     return texnum;
 }
 
-static rgbdata_t *read_picture(const picture *from, const char *name)
+/* The miptex: in the map's file, or in memory when it comes from a WAD file. */
+typedef struct { file_t *file; byte *data; uint32_t start, size; } miptex;
+
+static bool fetch(const miptex *from, void *to, uint32_t at, uint32_t bytes)
 {
-    if (!from->size) return Mod_ReadWadTexture(name);
-    int count;
-    dheader_t header;
-    file_t *file = open_file(Mod_CacheModels(&count)->name, NULL);
-    if (!file) return NULL;
-    byte *raw = room(host.mempool, from->size);
-    rgbdata_t *image = NULL;
-    if (raw && read_at(file, 0, &header, sizeof(header)) &&
-        read_at(file, header.lumps[LUMP_TEXTURES].fileofs + from->offset, raw, from->size)) {
-        Image_SetForceFlags(IL_HOST_ENDIAN);
-        image = FS_LoadImage(name, raw, from->size);
+    if (at > from->size || bytes > from->size - at) return false;
+    if (from->file) return read_at(from->file, from->start + at, to, bytes);
+    memcpy(to, from->data + at, bytes);
+    return true;
+}
+
+/* compile_ref_soft.py */
+byte *xash_ref_R_IndexedTexture(int texnum, int width, int height, const byte *rgb, qboolean masked);
+
+/* As the file has it: 8 bits per pixel, a palette and four mip levels. Half the size of the renderer's own format,
+   and read straight to where it stays. The renderer goes through the palette only while it builds surfaces, so
+   water, which is drawn from the texture itself, isn't stored this way. */
+static bool load_indexed(const miptex *from, int texnum, const char *name)
+{
+    mip_t mip;
+    byte palette[2 + 768];
+    if (!fetch(from, &mip, 0, sizeof(mip)) || !mip.width || !mip.height || (mip.width | mip.height) & 15 ||
+        mip.width > 4096 || mip.height > 4096) return false;
+    const uint32_t pixels = mip.width * mip.height, bytes = pixels / 64 * 85;
+    for (uint32_t i = 1, at = mip.offsets[0]; i < 4; ++i)
+        if (mip.offsets[i] != (at += pixels >> 2 * (i - 1))) return false;
+    if (!fetch(from, palette, mip.offsets[0] + bytes, sizeof(palette)) || (palette[0] | palette[1] << 8) != 256) return false;
+    byte *rgb = palette + 2;
+    const bool masked = strrchr(name, '{');
+    if (!masked) {
+        if (Image_ComparePalette(rgb) == PAL_QUAKE1) return false;  // without gamma, and animated at another speed
+        for (int i = 0; i < 768; ++i) rgb[i] = TextureToGamma(rgb[i]);
     }
-    if (raw) Mem_Free(raw);
-    FS_Close(file);
-    return image;
+    byte *to = xash_ref_R_IndexedTexture(texnum, mip.width, mip.height, rgb, masked);
+    if (!to) return false;
+    if (!fetch(from, to, mip.offsets[0], bytes)) Host_Error("Could not read the texture %s\n", name);
+    return true;
+}
+
+static bool load_converted(const miptex *from, const char *name)
+{
+    byte *raw = from->data ? from->data : room(host.mempool, from->size);
+    rgbdata_t *image = NULL;
+    if (raw && (from->data || fetch(from, raw, 0, from->size))) {
+        char marked[MAX_VA_STRING];
+        Q_snprintf(marked, sizeof(marked), "%s%s", name[0] == '#' ? "" : "#", name);  // it is in the buffer
+        Image_SetForceFlags(IL_HOST_ENDIAN);
+        image = FS_LoadImage(marked, raw, from->size);
+    }
+    if (raw && !from->data) Mem_Free(raw);
+    if (!image) return false;
+    ref.dllFuncs.GL_LoadTextureFromBuffer(name, image, 0, true);
+    FS_FreeImage(image);
+    return true;
 }
 
 static void load_picture(int texnum)
@@ -673,10 +713,23 @@ static void load_picture(int texnum)
     picture *at = &pictures[texnum];
     char name[MAX_VA_STRING];
     Q_strncpy(name, ref.dllFuncs.GL_TextureName(texnum), sizeof(name));
-    rgbdata_t *image = read_picture(at, name);
-    if (!image) Host_Error("Could not load the texture %s\n", name);
-    ref.dllFuncs.GL_LoadTextureFromBuffer(name, image, 0, true);
-    FS_FreeImage(image);
+    miptex from = {.size = at->size};
+    if (at->size) {
+        int count;
+        dheader_t header;
+        from.file = open_file(Mod_CacheModels(&count)->name, NULL);
+        if (from.file && read_at(from.file, 0, &header, sizeof(header)))
+            from.start = header.lumps[LUMP_TEXTURES].fileofs + at->offset;
+    } else {
+        fs_offset_t size = 0;
+        from.data = Mod_ReadWadTexture(name, &size);
+        from.size = size;
+    }
+    const bool loads = (from.start || from.data) &&
+        ((!at->water && load_indexed(&from, texnum, name)) || load_converted(&from, name));
+    if (from.file) FS_Close(from.file);
+    if (from.data) Mem_Free(from.data);
+    if (!loads) Host_Error("Could not load the texture %s\n", name);
     at->state = PRESENT;
     ++loaded;
     ++reloads;

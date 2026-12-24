@@ -2,6 +2,7 @@
 
 from argparse import ArgumentParser
 from pathlib import Path
+import re
 import subprocess
 import sys
 
@@ -589,8 +590,53 @@ image_t *R_UseTexture( unsigned int texnum ); // for its pixels
 void xash_texture_use( unsigned int texnum );
 void R_DropTexture( int texnum );""",
     })
+    text = header.read_text(encoding="utf-8")
+    pixels, = re.findall(r"\tpixel_t +\*alpha_pixels;[^\n]*\n", text)
+    adapt(header, header, {pixels: pixels + "\tpixel_t        *palette;    // set when pixels are bytes: their colours\n"})
     image = output / "r_image.c"
     adapt(image, image, {
+        "static void GL_ReleaseUploadedPixels( image_t *tex )\n{\n": """static void GL_ReleaseUploadedPixels( image_t *tex )
+{
+	if( tex->palette )
+	{
+		Mem_Free( tex->palette ); // the pixels follow it
+		tex->palette = NULL;
+		memset( tex->pixels, 0, sizeof( tex->pixels ));
+	}
+""",
+        "static qboolean GL_UploadTexture( image_t *tex, rgbdata_t *pic )\n{": """/* Room for the four levels of a miptex as they are in the file. Returns where to read them. */
+byte *R_IndexedTexture( int texnum, int width, int height, const byte *rgb, qboolean masked )
+{
+	image_t *tex = &r_images[texnum];
+
+	GL_ReleaseUploadedPixels( tex );
+	GL_SetTextureDimensions( tex, width, height, 1 );
+	if( tex->width != width || tex->height != height )
+		return NULL;
+
+	tex->size = 256 * sizeof( pixel_t ) + width * height / 64 * 85;
+	tex->numMips = 4;
+	tex->palette = Mem_Malloc( r_temppool, tex->size );
+
+	for( int i = 0; i < 256; i++ )
+		tex->palette[i] = GL_PackSoftwarePixel( rgb[i * 3], rgb[i * 3 + 1], rgb[i * 3 + 2] );
+	if( masked )
+	{
+		SetBits( tex->flags, TF_HAS_ALPHA );
+		tex->palette[255] = sw_noalphabrushes.value ? 0 : TRANSPARENT_COLOR;
+	}
+
+	byte *first = (byte *)( tex->palette + 256 ), *data = first;
+	for( int i = 0; i < 4; i++ )
+	{
+		tex->pixels[i] = (pixel_t *)data;
+		data += ( width >> i ) * ( height >> i );
+	}
+	return first;
+}
+
+static qboolean GL_UploadTexture( image_t *tex, rgbdata_t *pic )
+{""",
         "static inline pixel_t GL_PackSoftwarePixel": """void R_DropTexture( int texnum )
 {
 	GL_ReleaseUploadedPixels( &r_images[texnum] );
@@ -620,6 +666,53 @@ static inline pixel_t GL_PackSoftwarePixel""",
         # Some maps stretch a texture over surfaces larger than the whole cache for this resolution.
         '\t\tgEngfuncs.Host_Error( "%s: %i > cache size of %i", __func__, size, sc_size );':
             "\t\tR_ResizeSurfaceCache(( size + size / 2 + 8191 ) & ~8191 );",
+    })
+    indexed_blocks(surface)
+
+
+def indexed_blocks(surface):
+    """Build surfaces from 8-bit textures: a second set of the block functions, reading through the palette."""
+    text = surface.read_text(encoding="utf-8")
+    copies = []
+    for name in ("World", "Generic", "mip0", "mip1", "mip2", "mip3"):
+        start = text.index(f"void R_DrawSurfaceBlock8_{name}( void )\n{{")
+        body = text[start:text.index("\n}\n", start) + 3].replace("void R_DrawSurfaceBlock8_", "static void R_DrawIndexedBlock_")
+        for before, after in {
+            "\tpixel_t pix, *psource, *prowdest;\n": """	pixel_t pix, *prowdest;
+	const pixel_t *const palette = r_drawsurf.image->palette;
+	const byte *psource = (const byte *)r_source + ( pbasesource - r_source );
+	const byte *const sourcemax = (const byte *)r_source + ( r_sourcemax - r_source );
+""",
+            "\tpsource = pbasesource;\n": "",
+            "pix = psource[b];": "pix = palette[psource[b]];",
+            "psource >= r_sourcemax": "psource >= sourcemax",
+        }.items():
+            if body.count(before) != 1:
+                raise ValueError(f"Unexpected surface block function: {before}")
+            body = body.replace(before, after)
+        # Stock textures keep their holes in every mip level.
+        if "pix == TRANSPARENT_COLOR" not in body:
+            body, count = re.subn(r"BLEND_LM\( pix, light \);;?\n", """BLEND_LM( pix, light );
+				if( pix == TRANSPARENT_COLOR )
+					prowdest[b] = TRANSPARENT_COLOR;
+""", body)
+            if count != 1:
+                raise ValueError("Unexpected surface block function: blending")
+        copies.append(body)
+    start = text.index("/*\n================\nR_InitCaches")
+    surface.write_text(text[:start] + "\n".join(copies) + "\n" + text[start:], encoding="utf-8")
+    names = "World", "Generic", "mip0", "mip1", "mip2", "mip3"
+    adapt(surface, surface, {
+        "static void     (*surfmiptable[4])( void ) = {":
+            "".join(f"static void R_DrawIndexedBlock_{name}( void );\n" for name in names) +
+            "\nstatic void     (*const indexedmiptable[4])( void ) = {\n" +
+            ",\n".join(f"\tR_DrawIndexedBlock_{name}" for name in names[2:]) +
+            "\n};\n\nstatic void     (*surfmiptable[4])( void ) = {",
+        "\t\tpblockdrawer = surfmiptable[r_drawsurf.surfmip];\n\telse\n\t\tpblockdrawer = R_DrawSurfaceBlock8_Generic;":
+            "\t\tpblockdrawer = ( mt->palette ? indexedmiptable : surfmiptable )[r_drawsurf.surfmip];\n\telse\n"
+            "\t\tpblockdrawer = mt->palette ? R_DrawIndexedBlock_Generic : R_DrawSurfaceBlock8_Generic;",
+        "\t\t\tR_DrawSurfaceBlock8_World();":
+            "\t\t\tif( mt->palette ) R_DrawIndexedBlock_World();\n\t\t\telse R_DrawSurfaceBlock8_World();",
     })
 
 
@@ -1724,8 +1817,12 @@ static qboolean R_WorldLightPoint( const physent_t *pe, mnode_t *pnodes, colorVe
 \tqboolean hit = R_RecursiveLightPoint( pe->model, pnodes, 0.0f, 1.0f, cv, start, end );
 
 \t// A deluxemap also steers the light vector. Leave those probes uncached.
-\tif( hit && ( !g_trace_surf || g_trace_surf->info->deluxemap ))
+\tif( hit && !g_trace_surf )
 \t\treturn hit;
+#if XASH_LOW_MEMORY < 3
+\tif( hit && g_trace_surf->info->deluxemap )
+\t\treturn hit;
+#endif
 
 \tR_StoreLightProbe( probe, LIGHT_PROBE_POINT, pe->model, start, end );
 \tprobe->hit = hit;
