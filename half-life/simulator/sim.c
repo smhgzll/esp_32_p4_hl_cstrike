@@ -77,7 +77,7 @@ typedef struct { tlsf_t tlsf; char *base; size_t size, free, low; } heap;
 static heap psram, sram;
 static heap region;  // heap_caps_add_region_with_caps(): one, inside the PSRAM heap
 static uint32_t region_caps;
-static heap dma;  // CONFIG_SPIRAM_MALLOC_RESERVE_INTERNAL: only for requests that name internal or DMA memory
+static heap dma;  // CONFIG_SPIRAM_MALLOC_RESERVE_INTERNAL: used last, but malloc takes from it too, as on the board
 static size_t small[8];  // bytes in live blocks of up to 64, 128, ... 8192 bytes 
 static pthread_mutex_t heap_lock = PTHREAD_MUTEX_INITIALIZER;
 static unsigned failures;
@@ -168,16 +168,18 @@ static void *take(size_t align, size_t size, uint32_t caps)
     if (!size) return NULL;
     void *from[TRACE_DEPTH + 2] = {0};
     if (traces) backtrace(from, TRACE_DEPTH + 2), trace_request(size);
-    heap *first = &sram, *second = &psram;
+    heap *first = &sram, *second = &dma, *third = NULL;
     const bool probe = caps & region_caps || (caps & MALLOC_CAP_DEFAULT && caps & MALLOC_CAP_INTERNAL);
     if (caps & region_caps) first = &region, second = NULL;
-    else if (probe) second = NULL;
     else if (caps & MALLOC_CAP_SPIRAM) first = &psram, second = NULL;
-    else if (caps & (MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA)) second = &dma;
-    else if (size > SIM_ALWAYS_INTERNAL) first = &psram, second = &sram;
+    else if (!(caps & (MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA))) {
+        if (size > SIM_ALWAYS_INTERNAL) first = &psram, second = &sram, third = &dma;
+        else third = &psram;
+    }
     pthread_mutex_lock(&heap_lock);
     void *p = heap_take(first, align, size);
     if (!p && second) p = heap_take(second, align, size);
+    if (!p && third) p = heap_take(third, align, size);
     if (!p) failures += !probe;
     else *size_class(tlsf_block_size(p)) += tlsf_block_size(p);
     if (p && traces) {
@@ -192,7 +194,7 @@ static void *take(size_t align, size_t size, uint32_t caps)
         backtrace_symbols_fd(frames, backtrace(frames, 14), 2);
     }
     if (failed && failed <= 20)
-        fprintf(stderr, "[sim] no memory: %zu bytes, %s\n", size, caps & MALLOC_CAP_SPIRAM ? "PSRAM" : second ? "any" : "internal");
+        fprintf(stderr, "[sim] no memory: %zu bytes, %s\n", size, caps & MALLOC_CAP_SPIRAM ? "PSRAM" : third ? "any" : "internal");
     return p;
 }
 

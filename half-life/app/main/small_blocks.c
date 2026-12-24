@@ -5,8 +5,10 @@
    the map 17 MB were free, but no 2.5 MB in one piece.
 
    malloc, calloc and realloc of the whole firmware come here (--wrap in CMakeLists.txt). Internal RAM is used first,
-   as in ESP-IDF's malloc. A full area overflows into the normal heap. free() needs nothing: ESP-IDF looks for the
-   region of a block, newest region first. */
+   but only what the drivers can spare: ESP-IDF's malloc also takes from the pool that CONFIG_SPIRAM_MALLOC_RESERVE_INTERNAL
+   sets aside, and the engine makes thousands of small blocks as it starts. That left nothing to read the card with.
+   A full area overflows into the normal heap. free() needs nothing: ESP-IDF looks for the region of a block, newest
+   region first. */
 #include "xash_esp32.h"
 #include "esp_heap_caps.h"
 #include "esp_heap_caps_init.h"
@@ -32,9 +34,12 @@ void xash_small_blocks_init(void)
 
 static void *small_block(size_t size)
 {
-    if (!ready || !size || size > SMALL_BLOCK) return NULL;
-    void *memory = heap_caps_malloc(size, MALLOC_CAP_DEFAULT | MALLOC_CAP_INTERNAL);
-    return memory ? memory : heap_caps_malloc(size, MALLOC_CAP_SMALL);
+    if (!ready || !size || size > CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL) return NULL;
+    void *memory = NULL;
+    if (heap_caps_get_free_size(MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL) >= CONFIG_SPIRAM_MALLOC_RESERVE_INTERNAL + size)
+        memory = heap_caps_malloc(size, MALLOC_CAP_DEFAULT | MALLOC_CAP_INTERNAL);
+    if (!memory && size <= SMALL_BLOCK) memory = heap_caps_malloc(size, MALLOC_CAP_SMALL);
+    return memory ? memory : heap_caps_malloc(size, MALLOC_CAP_DEFAULT | MALLOC_CAP_SPIRAM);
 }
 
 void *__wrap_malloc(size_t size)
@@ -53,7 +58,8 @@ void *__wrap_calloc(size_t count, size_t size)
 
 void *__wrap_realloc(void *memory, size_t size)
 {
-    void *moved = memory ? small_block(size) : NULL;
+    if (!memory) return __wrap_malloc(size);
+    void *moved = small_block(size);
     if (!moved) return heap_caps_realloc_default(memory, size);
     const size_t old = heap_caps_get_allocated_size(memory);
     memcpy(moved, memory, old < size ? old : size);

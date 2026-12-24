@@ -11,6 +11,7 @@
 #include "esp_log.h"
 #include "esp_partition.h"
 #include "esp_system.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "lcd7b_esp32.h"
@@ -224,6 +225,28 @@ static void save_core_dump(void)
     if (ok) esp_core_dump_image_erase();
 }
 
+/* A crash restarts the board. When it crashes again and again right after the start, stop instead of writing one core
+   dump after the other to the card. A power-on starts anew. */
+static RTC_NOINIT_ATTR struct { uint32_t valid, count; } crashes;
+static void forget_crashes(void *unused) { crashes.count = 0; }
+
+static void stop_after_crashes(void)
+{
+    enum { VALID = 0x43525348, MOST = 3, LONG_ENOUGH_S = 60 };
+    const esp_reset_reason_t reason = esp_reset_reason();
+    const bool crashed = reason == ESP_RST_PANIC || reason == ESP_RST_INT_WDT || reason == ESP_RST_TASK_WDT;
+    crashes.count = crashed && crashes.valid == VALID ? crashes.count + 1 : 0;
+    crashes.valid = VALID;
+    if (crashes.count >= MOST) {
+        lcd7b_message("The game keeps crashing", "It stopped several times in a row right after the start. The crash "
+                      "reports are in the \"logs\" folder of the card.\n\nSwitch the board off and on to try again.");
+        vTaskDelay(portMAX_DELAY);
+    }
+    const esp_timer_create_args_t timer = {.callback = forget_crashes, .name = "crashes"};
+    esp_timer_handle_t handle;
+    if (esp_timer_create(&timer, &handle) == ESP_OK) esp_timer_start_once(handle, LONG_ENOUGH_S * 1000000ull);
+}
+
 /* One argument per line, passed on to the engine: "-dev", "2", "+map", "crossfire". */
 static int read_arguments(char **args, int count, int max)
 {
@@ -353,6 +376,7 @@ void app_main(void)
         error = nvs_flash_init();
     }
     if (error != ESP_OK) ESP_LOGE(TAG, "Settings storage: %s", esp_err_to_name(error));
+    stop_after_crashes();
     lcd7b_message("XASH3D  ESP32-P4", "Reading the card...");
     for (bool told = false; mount_card() != ESP_OK; vTaskDelay(pdMS_TO_TICKS(1500))) {
         if (!told) lcd7b_message("No SD card", "Insert a FAT32 or exFAT card with your game files.");
