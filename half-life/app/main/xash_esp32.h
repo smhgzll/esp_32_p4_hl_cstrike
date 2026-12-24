@@ -3,8 +3,13 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#ifdef LAKESHARK_XASH_LCD7B
+#define XASH_ASSET_ROOT "/sdcard"
+#define XASH_SAVE_ROOT XASH_ASSET_ROOT "/saves"
+#else
 #define XASH_ASSET_ROOT "/xash"
 #define XASH_SAVE_ROOT XASH_ASSET_ROOT "/lakeshark-half-life"
+#endif
 
 extern const char *xash_save_root;
 

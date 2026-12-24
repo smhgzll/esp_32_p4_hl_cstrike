@@ -1112,6 +1112,25 @@ list(REMOVE_ITEM filesystem_sources "${xash}/filesystem/io.c" "${xash}/filesyste
     "${xash}/filesystem/dir.c")
 list(APPEND filesystem_sources "${overlay}/io.c" "${overlay}/sys.c" "${overlay}/dir.c")
 
+set(board_sources "host_main.c" "input_esp32.c" "splash_esp32.c"
+    "${game}/common/settings.c" "${game}/common/pad.c" "${game}/common/rom_guard.c")
+set(board_requires waveshare_p4_touch tk21 e3d)
+# Only the environment reaches the pass in which ESP-IDF collects the requirements.
+if("$ENV{LAKESHARK_XASH_LCD7B}" STREQUAL "ON")
+    set(board_sources "host_lcd7b.c" "input_lcd7b.c" "modules_esp32.c")
+    set(board_requires waveshare_lcd7b usb_input wifi_link espcoredump esp_partition spi_flash esp_rom)
+    # GoldSrc servers send their sign-on data compressed, which the upstream network channel handles.
+    configure_file("${xash}/engine/common/net_chan.c" "${overlay}/net_chan.c" COPYONLY)
+    set(bzip2 "${xash}/3rdparty/bzip2/bzip2")
+    set(BZ_VERSION "1.1.0-fwgs")
+    configure_file("${bzip2}/bz_version.h.in" "${overlay}/bz_version.h" @ONLY)
+    set(bzip2_sources)
+    foreach(name blocksort huffman crctable randtable compress decompress bzlib)
+        list(APPEND bzip2_sources "${bzip2}/${name}.c")
+    endforeach()
+    list(APPEND board_sources ${bzip2_sources})
+endif()
+
 if("$ENV{LAKESHARK_XASH_NATIVE_BENCH}" STREQUAL "ON")
     set(native_benchmark native_bench.c)
     set(native_requires bsp30)
@@ -1124,11 +1143,11 @@ else()
         list(APPEND display_source "tdisplay.c" "td_menu.c")
     endif()
 endif()
-idf_component_register(SRCS "host_main.c" "platform_esp32.c" "path_esp32.c" "input_esp32.c" ${host_sources} ${filesystem_sources}
+idf_component_register(SRCS ${board_sources} "platform_esp32.c" "path_esp32.c" ${host_sources} ${filesystem_sources}
     "${overlay}/library_suffix.c" "${overlay}/img_png.c" "${overlay}/sys_con.c" "${overlay}/sv_init.c" "${overlay}/sv_main.c"
     "${overlay}/net_chan.c" "${overlay}/snd_utils.c" "${overlay}/sv_save.c" "${overlay}/host.c" "${overlay}/system.c"
-    "video_esp32.c" "voice_stub.c" "splash_esp32.c" "deathmatch_esp32.c"
-    ${display_source} "${game}/common/settings.c" "${game}/common/pad.c" "${game}/common/rom_guard.c" "${game}/common/ui_draw.c"
+    "video_esp32.c" "voice_stub.c" "deathmatch_esp32.c"
+    ${display_source} "${game}/common/ui_draw.c"
     "${game}/components/ui_font/ls_font_mono_11.c" "${game}/components/ui_font/ls_font_mono_13.c"
     "${game}/components/ui_font/ls_theme.c"
     ${client_sources} ${audio_source} ${native_benchmark}
@@ -1137,9 +1156,9 @@ idf_component_register(SRCS "host_main.c" "platform_esp32.c" "path_esp32.c" "inp
     "${xash}/engine" "${xash}/engine/common" "${xash}/engine/common/imagelib"
     "${xash}/engine/common/soundlib" "${xash}/engine/platform" "${xash}/engine/server"
     "${xash}/engine/client" "${xash}/engine/client/vgui" "${xash}/filesystem"
-    "${xash}/3rdparty/miniz" "${game}/common" "${game}/components/ui_font" "${CMAKE_CURRENT_LIST_DIR}" ${mp3}
-    PRIV_REQUIRES esp_timer esp_psram lwip esp_lcd esp_mm esp_driver_i2c esp_driver_ppa esp_driver_ledc esp_driver_gpio waveshare_p4_touch
-                  esp_driver_uart nvs_flash waveshare_p4_sd tk21 e3d app_update ${audio_requirements} ${native_requires}
+    "${xash}/3rdparty/miniz" "${game}/common" "${game}/components/ui_font" "${CMAKE_CURRENT_LIST_DIR}" ${mp3} ${bzip2}
+    PRIV_REQUIRES esp_timer esp_psram lwip esp_lcd esp_mm esp_driver_i2c esp_driver_ppa esp_driver_ledc esp_driver_gpio
+                  esp_driver_uart nvs_flash waveshare_p4_sd app_update ${board_requires} ${audio_requirements} ${native_requires}
     LDFRAGMENTS "memory.lf")
 # The upstream engine and filesystem are separate shared objects with private globals.
 set(fs_definitions)
@@ -1152,11 +1171,16 @@ set_source_files_properties(${filesystem_sources} PROPERTIES
 set_source_files_properties("${overlay}/dir.c" "${xash}/filesystem/filesystem.c"
     "${overlay}/sys.c" "${overlay}/io.c" PROPERTIES
     COMPILE_OPTIONS "-include;${CMAKE_CURRENT_LIST_DIR}/path_esp32.h")
+# Level 2 is upstream's, for a local game. Level 3 (xash3d-lcd7b.patch) has the limits of PC servers.
+set(xash_low_memory 2)
+if(LAKESHARK_XASH_LCD7B)
+    set(xash_low_memory 3)
+endif()
 string(REPLACE "x" ";" resolution "${LAKESHARK_XASH_RESOLUTION}")
 list(GET resolution 0 xash_width)
 list(GET resolution 1 xash_height)
 target_compile_definitions(${COMPONENT_LIB} PRIVATE
-    LAKESHARK_ESP32=1 LAKESHARK_XASH_CLIENT=1 XASH_LOW_MEMORY=2 XASH_CRASHHANDLER=0
+    LAKESHARK_ESP32=1 LAKESHARK_XASH_CLIENT=1 XASH_LOW_MEMORY=${xash_low_memory} XASH_CRASHHANDLER=0
     XASH_REF_SOFT_ENABLED=1 XASH_VIDEO=6
     "XASH_REF_SHORT_NAMES=\"soft\"," "XASH_REF_LONG_NAMES=\"Software\","
     DEFAULT_MODE_WIDTH=${xash_width} DEFAULT_MODE_HEIGHT=${xash_height}
@@ -1187,12 +1211,18 @@ target_include_directories(${COMPONENT_LIB} PRIVATE "${LAKESHARK_HL_MODULES}")
 if(NOT mp3 STREQUAL "")
     set_source_files_properties("voice_stub.c" PROPERTIES COMPILE_DEFINITIONS LAKESHARK_XASH_MP3=1)
 endif()
-configure_file("${LAKESHARK_HL_MODULES}/client.so" "${CMAKE_BINARY_DIR}/client_probe.bin" COPYONLY)
-target_add_binary_data(${COMPONENT_LIB} "${CMAKE_BINARY_DIR}/client_probe.bin" BINARY)
-# Half-Life only draws overlay text with e3d. Keep the engine out of IRAM: the
-# 64 KiB main task stack needs that internal RAM at boot.
-idf_component_get_property(e3d_lib e3d COMPONENT_LIB)
-target_compile_definitions(${e3d_lib} PRIVATE "E3D_FAST=")
+if(LAKESHARK_XASH_LCD7B)
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE LAKESHARK_XASH_LCD7B=1
+        LAKESHARK_MODULES_ID=0x${LAKESHARK_MODULES_ID})
+    set_source_files_properties(${bzip2_sources} PROPERTIES COMPILE_DEFINITIONS "BZ_NO_STDIO=1")
+else()
+    configure_file("${LAKESHARK_HL_MODULES}/client.so" "${CMAKE_BINARY_DIR}/client_probe.bin" COPYONLY)
+    target_add_binary_data(${COMPONENT_LIB} "${CMAKE_BINARY_DIR}/client_probe.bin" BINARY)
+    # Half-Life only draws overlay text with e3d. Keep the engine out of IRAM: the
+    # 64 KiB main task stack needs that internal RAM at boot.
+    idf_component_get_property(e3d_lib e3d COMPONENT_LIB)
+    target_compile_definitions(${e3d_lib} PRIVATE "E3D_FAST=")
+endif()
 # The server module built with the client shares its entity ABI and imports.
 if(LAKESHARK_XASH_EMBED_SERVER)
     if(NOT EXISTS "${LAKESHARK_HL_MODULES}/hl.so")
@@ -1222,7 +1252,7 @@ if(LAKESHARK_XASH_RENDER_IRAM)
 endif()
 add_custom_command(OUTPUT "${renderer}/libref_soft_private.a"
     COMMAND "${python}" "${CMAKE_CURRENT_LIST_DIR}/../../compile_ref_soft.py"
-            "${xash}" "${renderer}" --private --compact --paged-edicts ${renderer_profile} ${renderer_options}
+            "${xash}" "${renderer}" --private --compact --paged-edicts --low-memory ${xash_low_memory} ${renderer_profile} ${renderer_options}
             --engine-headers "${entity_headers}" --cc "${CMAKE_C_COMPILER}"
             --ar "${CMAKE_AR}" --nm "${CMAKE_NM}" --objcopy "${CMAKE_OBJCOPY}"
     DEPENDS "${CMAKE_CURRENT_LIST_DIR}/../../compile_ref_soft.py" "${edict_generator}" "profile_esp32.h"

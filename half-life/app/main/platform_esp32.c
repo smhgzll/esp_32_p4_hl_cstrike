@@ -10,6 +10,9 @@
 #include "esp_heap_caps.h"
 #endif
 #include "esp_elf.h"
+#ifdef LAKESHARK_XASH_LCD7B
+#include "modules_esp32.h"
+#endif
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
@@ -94,7 +97,8 @@ qboolean __wrap_UI_LoadProgs(void)
 
 void xash_release_retail_menu(void)
 {
-#ifdef LAKESHARK_XASH_MAINUI
+    // The LCD-7B build keeps the menu during a game: Esc opens it.
+#if defined(LAKESHARK_XASH_MAINUI) && !defined(LAKESHARK_XASH_LCD7B)
     if (!mainui_loaded) return;
     size_t before = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
     UI_UnloadProgs();
@@ -106,8 +110,10 @@ void xash_release_retail_menu(void)
 #endif
 }
 extern int GetRefAPI(int version, ref_interface_t *funcs, ref_api_t *engfuncs, ref_globals_t *globals);
+#ifndef LAKESHARK_XASH_LCD7B
 extern const uint8_t client_start[] asm("_binary_client_probe_bin_start");
 extern const uint8_t client_end[] asm("_binary_client_probe_bin_end");
+#endif
 #ifdef LAKESHARK_XASH_EMBEDDED_SERVER
 extern const uint8_t server_start[] asm("_binary_server_module_bin_start");
 extern const uint8_t server_end[] asm("_binary_server_module_bin_end");
@@ -172,6 +178,7 @@ qboolean Platform_DebuggerPresent(void) { return false; }
 void Platform_Minimize_f(void) {}
 void Platform_ShellExecute(const char *path, const char *args) { (void)path; (void)args; }
 
+#ifndef LAKESHARK_XASH_LCD7B  // host_lcd7b.c restarts into another game and knows the station's address
 int wai_getExecutablePath(char *out, int capacity, int *dirname_length)
 {
     // The running ESP-IDF app is a flash image without a POSIX executable path.
@@ -179,11 +186,6 @@ int wai_getExecutablePath(char *out, int capacity, int *dirname_length)
     (void)capacity;
     (void)dirname_length;
     return -1;
-}
-
-int wai_getModulePath(char *out, int capacity, int *dirname_length)
-{
-    return wai_getExecutablePath(out, capacity, dirname_length);
 }
 
 int execv(const char *path, char *const args[])
@@ -204,6 +206,13 @@ int gethostname(char *out, size_t size)
     memcpy(out, name, sizeof(name));
     return 0;
 }
+#endif
+
+int wai_getModulePath(char *out, int capacity, int *dirname_length)
+{
+    return wai_getExecutablePath(out, capacity, dirname_length);
+}
+
 qboolean Platform_CheckLibraryDirectDependency(const byte *data, size_t size, const char *dep)
 {
     (void)data;
@@ -225,8 +234,24 @@ void *COM_LoadLibrary(const char *name, int ordinals, qboolean direct)
     if (strcmp(name, "ref_soft.so") == 0 || strcmp(name, "libref_soft.so") == 0)
         return &renderer_handle;
     const char *relative = name;
-    if (strncmp(name, "/xash/", 6) == 0) relative += 6;
     elf_file_t file = {0};
+#ifdef LAKESHARK_XASH_LCD7B
+    // Game modules come from flash only: they share structure layouts with this firmware.
+    const qboolean embedded = true;
+    const char *module_name = !strcmp(name, XASH_ASSET_ROOT "/client.so") ?
+        (!Q_stricmp(GI->gamefolder, "cstrike") ? "cs-client" : "client") :
+        !strcmp(name, XASH_ASSET_ROOT "/server.so") ? "server" : NULL;
+    const uint8_t *payload;
+    size_t payload_size;
+    if (!module_name || !xash_module_find(module_name, &payload, &payload_size)) {
+        COM_PushLibraryError(module_name ? "The firmware has no module for this game" :
+                             "Only the firmware's own game modules can run");
+        return NULL;
+    }
+    file.payload = (uint8_t *)payload;
+    file.size = payload_size;
+#else
+    if (strncmp(name, "/xash/", 6) == 0) relative += 6;
     qboolean embedded = strcmp(relative, "valve/cl_dlls/lakeshark-client.so") == 0;
 #ifdef LAKESHARK_XASH_EMBEDDED_SERVER
     // The firmware carries the server module built with its client and imports.
@@ -243,6 +268,7 @@ void *COM_LoadLibrary(const char *name, int ordinals, qboolean direct)
         COM_PushLibraryError("Cannot read the ELF module");
         return NULL;
     }
+#endif
     esp_elf_t *module = calloc(1, sizeof(*module));
     if (!module) {
         if (!embedded) esp_elf_close(&file);

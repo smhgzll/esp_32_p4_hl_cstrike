@@ -1,0 +1,7 @@
+# Name, Type, SubType, Offset, Size
+nvs, data, nvs, 0x9000, 0x6000
+phy_init, data, phy, 0xf000, 0x1000
+game, app, factory, 0x10000, 8M
+# Half-Life and Counter-Strike code modules (pack_modules.py), mapped and relocated into PSRAM
+modules, data, 0x40, 0x810000, 6M
+coredump, data, coredump, 0xe10000, 1M

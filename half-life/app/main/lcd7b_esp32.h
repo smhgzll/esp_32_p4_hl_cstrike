@@ -1,0 +1,8 @@
+#pragma once
+
+/* Black panel with a title and wrapped text, without the engine. */
+void lcd7b_message(const char *title, const char *text);
+/* Sys_Error's text, shown for a while before the restart. */
+void xash_fatal_message(const char *text);
+/* Console variables and commands of input_lcd7b.c. */
+void lcd7b_register_input(void);

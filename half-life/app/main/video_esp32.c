@@ -32,7 +32,7 @@ static bool blue_source_logged;
 static int64_t frame_epoch;
 static int64_t previous_frame;
 static unsigned presented_frames;
-static uint64_t phase_time[PROFILE_PHASES];
+static uint64_t phase_time[PROFILE_PHASES], phase_total[PROFILE_PHASES];
 static uint16_t frame_time_bins[256];
 static unsigned timed_frames;
 static unsigned char memory_profile;
@@ -193,6 +193,11 @@ static void check_blue_source(void)
              color, cls.state, clgame.mapname);
 }
 
+uint64_t xash_profile_total(enum xash_phase phase)
+{
+    return phase_total[phase];
+}
+
 int64_t xash_profile_now(void)
 {
     return esp_timer_get_time();
@@ -202,6 +207,7 @@ void xash_profile_sample(enum xash_phase phase, int64_t elapsed)
 {
     if (cls.state == ca_active && elapsed >= 0) {
         phase_time[phase] += elapsed;
+        phase_total[phase] += elapsed;
         if (benchmark.target) benchmark.phase_us[phase] += elapsed;
     }
 }

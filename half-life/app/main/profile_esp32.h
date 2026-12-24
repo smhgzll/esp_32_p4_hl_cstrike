@@ -29,6 +29,8 @@ extern unsigned xash_pm_skipped, xash_pm_brush, xash_pm_hitbox;
 
 int64_t xash_profile_now(void);
 void xash_profile_sample(enum xash_phase phase, int64_t elapsed);
+// Microseconds spent in a phase of active games since the start.
+uint64_t xash_profile_total(enum xash_phase phase);
 void xash_profile_memory(unsigned char mode);
 void *xash_profile_alloc_buffer(size_t size, int depth);
 int xash_profile_surface_cache_size(int size);
