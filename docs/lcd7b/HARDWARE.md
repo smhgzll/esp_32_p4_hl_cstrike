@@ -1,8 +1,8 @@
 # Hardware: Waveshare ESP32-P4-WIFI6-Touch-LCD-7B
 
 Marks: **[board]** seen on this board with the P4-DOS firmware (18 December 2026), **[BSP]** from Waveshare's board
-package or schematic, **[source]** from ESP-IDF 5.5.6, **[open]** not confirmed. This port itself has not run on the
-board yet.
+package or schematic, **[source]** from ESP-IDF 5.5.6, **[open]** not confirmed. Since 24 December
+2026 this port runs on it too; what was tried is in [TESTS.md](TESTS.md#first-session-on-the-board).
 
 | Part | Detail | |
 |---|---|---|

@@ -102,7 +102,8 @@ def main():
     components = [PORT / "components" / name / "include" for name in
                   ("waveshare_lcd7b", "waveshare_p4_audio", "waveshare_p4_sd", "usb_input", "wifi_link", "ui_font")]
     for job in jobs:
-        job[-4:-4] = ["-I" + str(path) for path in components]
+        job[-4:-4] = ["-I" + str(path) for path in components] + [
+            f"-DCONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL={limit}", f"-DCONFIG_SPIRAM_MALLOC_RESERVE_INTERNAL={reserve}"]
     tlsf = args.idf / "components/heap/tlsf"
     sizes = [f"-DSIM_PSRAM_BYTES={psram}", f"-DSIM_SRAM_BYTES={sram}", f"-DSIM_MAIN_STACK={stack}", "-DSIM_SRAM_DRIVERS=98304",
              f"-DSIM_ALWAYS_INTERNAL={limit}", f"-DSIM_RESERVE={reserve}"]

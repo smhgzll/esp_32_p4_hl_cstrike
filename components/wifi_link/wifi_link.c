@@ -17,7 +17,7 @@
 #include <string.h>
 
 static const char *TAG = "wifi_link";
-enum { SCAN_MAX = 24, RSSI_PERIOD_US = 5000000, SCAN_MS = 12000 };
+enum { SCAN_MAX = 24, RSSI_PERIOD_US = 5000000 };
 #define NVS_SPACE "wifi"
 
 typedef struct {
@@ -25,7 +25,7 @@ typedef struct {
     char ssid[33], password[65];
 } request_t;
 
-static SemaphoreHandle_t lock, scanned;
+static SemaphoreHandle_t lock;
 static QueueHandle_t requests;
 static esp_netif_t *station;
 static wifi_link_status link_status;
@@ -132,27 +132,18 @@ static void join(const request_t *request)
     }
 }
 
-/* Not the blocking kind of scan: with Bluetooth in the ESP32-C6's firmware it takes longer than ESP-Hosted waits for
-   the answer to a request, and nothing is found. */
-static bool scan_radio(void)
-{
-    if (start_radio() != ESP_OK) return false;
-    const wifi_scan_config_t config = {.scan_type = WIFI_SCAN_TYPE_ACTIVE};
-    xSemaphoreTake(scanned, 0);
-    const esp_err_t result = esp_wifi_scan_start(&config, false);
-    if (result == ESP_OK && xSemaphoreTake(scanned, pdMS_TO_TICKS(SCAN_MS)) == pdTRUE) return true;
-    ESP_LOGW(TAG, "scan: %s", result == ESP_OK ? "not finished in time" : esp_err_to_name(result));
-    if (result == ESP_OK) esp_wifi_scan_stop();
-    return false;
-}
-
 static void scan(void)
 {
-    uint16_t count = SCAN_MAX;
+    // The strongest come first. More do not fit into one packet of the ESP32-C6: with 13 the answer arrived, with 19
+    // it never did, and the list stayed empty.
+    enum { ONE_PACKET = 12 };
+    uint16_t count = ONE_PACKET;
     wifi_ap_record_t *records = NULL;
-    if (scan_radio()) {
-        records = calloc(SCAN_MAX, sizeof(*records));
-        if (!records || esp_wifi_scan_get_ap_records(&count, records) != ESP_OK) count = 0;
+    if (start_radio() == ESP_OK && esp_wifi_scan_start(NULL, true) == ESP_OK) {
+        records = calloc(ONE_PACKET, sizeof(*records));
+        const esp_err_t result = records ? esp_wifi_scan_get_ap_records(&count, records) : ESP_ERR_NO_MEM;
+        if (result != ESP_OK) count = 0;
+        ESP_LOGI(TAG, "scan: %u access points, %s", count, esp_err_to_name(result));
     } else {
         count = 0;
     }
@@ -176,10 +167,6 @@ static void scan(void)
 static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
     (void)arg;
-    if (base == WIFI_EVENT && id == WIFI_EVENT_SCAN_DONE) {
-        xSemaphoreGive(scanned);
-        return;
-    }
     xSemaphoreTake(lock, portMAX_DELAY);
     if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
         const wifi_event_sta_disconnected_t *event = data;
@@ -249,9 +236,8 @@ esp_err_t wifi_link_start(const char *config_file)
 {
     if (requests) return ESP_OK;
     lock = xSemaphoreCreateMutex();
-    scanned = xSemaphoreCreateBinary();
     QueueHandle_t queue = xQueueCreate(4, sizeof(request_t));
-    ESP_RETURN_ON_FALSE(lock && scanned && queue, ESP_ERR_NO_MEM, TAG, "no memory");
+    ESP_RETURN_ON_FALSE(lock && queue, ESP_ERR_NO_MEM, TAG, "no memory");
     ESP_RETURN_ON_ERROR(esp_netif_init(), TAG, "TCP/IP stack");
     const esp_err_t loop = esp_event_loop_create_default();
     if (loop != ESP_OK && loop != ESP_ERR_INVALID_STATE) return loop;

@@ -11,8 +11,9 @@
   Valve's own server program (protocol 48), and deathmatch against Xash3D (protocol 49), within the board's memory.
 - **Public servers that check Steam accounts are the main limit.** They need a genuine ticket, which only Steam on a PC
   can issue. The way for that exists (the Steam broker) but has not been tried with a real account.
-- **Speed is the main unknown.** Nothing has run on the board. The only measured numbers are the base author's 38-40
-  frames per second at 200x120, on another board, without display, sound or network.
+- **Half-Life is playable on the board.** Measured on 24 December 2026: 29 to 42 frames per second at 256x150, 34 at
+  200x120, 15 at 512x300, with display, sound and USB but no network ([numbers](../docs/lcd7b/TESTS.md#first-session-on-the-board)).
+  Counter-Strike and network games have not been measured there.
 
 How sure a statement is: **source** = read in the code, **simulated** = ran on a PC with the firmware's sources and the
 board's memory limits, **author** = published by someone else and not repeated, **estimate** = calculated.

@@ -80,8 +80,8 @@ was not checked. "Incorrect size of core dump image" in the log is left over fro
 **The same day, with Half-Life on the card:** the first start crashed in a loop, because the engine's small blocks used up
 the internal RAM reserved for drivers (fixed in fa64cea). Since then: main menu 3 s after power-on, keyboard and mouse
 recognised, sound, `c1a0`, `c2a5` and `crossfire` load in 7 to 11 s and run; pictures read back over the serial console
-look right. A Wi-Fi scan got no answer from the ESP32-C6 (firmware 1.5.4) until it was changed to the kind that does not
-block; now it finds 9 networks. Joining one, servers, touch, saved games, a hub and Counter-Strike have not been tried.
+look right. The list of networks stayed empty whenever 19 access points were in range, because an answer that long never
+arrives from the ESP32-C6 (firmware 1.5.4); 13 did. Now the 12 strongest are asked for: 11 scans in a row worked. Joining one, servers, touch, saved games, a hub and Counter-Strike have not been tried.
 Internal RAM without a network: 176 KB free, at least 81 KB, or 43 KB counting only memory for DMA.
 
 Needs the board, a card with your own game files, a keyboard and a mouse. Save the present firmware first (see the
