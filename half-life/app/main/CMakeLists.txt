@@ -292,6 +292,9 @@ if(LAKESHARK_ENTITY_HISTORY STREQUAL "32")
     set(client_interface 0x4c21)
     adapt("${entity_headers}/cl_entity.h" "${entity_headers}/cl_entity.h"
         "position_history_t\tph[HISTORY_MAX];" "position_history_t\t*ph;")
+    # The menu is built with the same layout, see components/mainui/CMakeLists.txt.
+    file(APPEND "${entity_headers}/cl_entity.h"
+        "\n#ifdef __cplusplus\nstatic_assert( sizeof( struct cl_entity_s ) == 1212, \"the menu's cl_entity_t differs\" );\n#else\n_Static_assert( sizeof( struct cl_entity_s ) == 1212, \"the menu's cl_entity_t differs\" );\n#endif\n")
     adapt("${overlay}/cl_frame.c" "${overlay}/cl_frame.c"
         "static void CL_UpdatePositions( cl_entity_t *ent )\n{"
         [=[static void CL_UpdatePositions( cl_entity_t *ent )

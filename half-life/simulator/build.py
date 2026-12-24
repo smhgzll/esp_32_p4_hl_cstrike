@@ -68,11 +68,11 @@ def main():
 
     # int32_t is a long on RV32 and an int here: the menu's port header must not declare both.
     menu, menu_pc = firmware / "esp-idf/mainui", out / "mainui"
-    menu_pc.mkdir(exist_ok=True)
-    for path in menu.iterdir():
+    for path in menu.rglob("*"):
         if path.suffix in (".h", ".cpp"):
             text = re.sub(r"(?m)^.*CNumStr\(\s*u?int32_t.*\n", "", path.read_text())
-            copy = menu_pc / path.name
+            copy = menu_pc / path.relative_to(menu)
+            copy.parent.mkdir(parents=True, exist_ok=True)
             if not copy.exists() or copy.read_text() != text:
                 copy.write_text(text)
 

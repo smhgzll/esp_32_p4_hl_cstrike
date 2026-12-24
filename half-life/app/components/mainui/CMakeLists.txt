@@ -147,6 +147,19 @@ idf_component_register(SRCS ${sources}
         "${menu}/sdk_includes/public" "${menu}/sdk_includes/common"
         "${menu}/sdk_includes/engine" "${menu}/sdk_includes/pm_shared"
     LDFRAGMENTS "memory.lf" WHOLE_ARCHIVE)
+if(LAKESHARK_ENTITY_HISTORY STREQUAL "32")
+    # The menu fills in the engine's player model on the player setup page. It needs the engine's shorter cl_entity_t
+    # (main/CMakeLists.txt): with its own it overwrote 1.8 KB behind the model, the next frame crashed.
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${menu}/sdk_includes/common/cl_entity.h")
+    file(READ "${menu}/sdk_includes/common/cl_entity.h" original)
+    string(REPLACE "position_history_t\tph[HISTORY_MAX];" "position_history_t\t*ph;" adapted "${original}")
+    if(adapted STREQUAL original)
+        message(FATAL_ERROR "Cannot adapt pinned MainUI source sdk_includes/common/cl_entity.h")
+    endif()
+    file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/entity_abi/cl_entity.h"
+        "${adapted}\nstatic_assert( sizeof( struct cl_entity_s ) == 1212, \"not the engine's cl_entity_t\" );\n")
+    target_include_directories(${COMPONENT_LIB} BEFORE PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/entity_abi")
+endif()
 target_compile_definitions(${COMPONENT_LIB} PRIVATE "STDINT_H=<cstdint>"
     MAINUI_FORCE_CONSOLE_BITMAP_FONT=1
     gpGlobals=mainui_globals GetMenuAPI=mainui_GetMenuAPI GetExtAPI=mainui_GetExtAPI)

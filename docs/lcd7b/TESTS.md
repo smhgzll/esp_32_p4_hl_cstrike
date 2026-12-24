@@ -82,7 +82,7 @@ the internal RAM reserved for drivers (fixed in fa64cea). Since then: main menu 
 recognised, sound, `c1a0`, `c2a5` and `crossfire` load in 7 to 11 s and run; pictures read back over the serial console
 look right. The list of networks stayed empty whenever 19 access points were in range, because an answer that long never
 arrives from the ESP32-C6 (firmware 1.5.4); 13 did. Now the 12 strongest are asked for: 11 scans in a row worked.
-Touch, saved games, a hub and Counter-Strike have not been tried.
+Touch, saved games and a hub have not been tried.
 Internal RAM without a network: 176 KB free, at least 81 KB, or 43 KB counting only memory for DMA.
 
 **The same day, on a server:** the board joined the Wi-Fi network from the menu, but not Valve's server (HLDS 10211,
@@ -97,6 +97,16 @@ followed by itself and was playing again after 10 s, without a restart; free PSR
 (8.0 MB). `boot_camp` ran at 34 to 35 FPS with no loss. Just before the change, `crossfire` was at 26 to 28 FPS:
 drawing models took about 20 ms per frame there, against 5 ms in the first minute. One change only; a series of them, the LAN list, a lost
 connection and more than two players have not been tried on the board.
+
+**A crash in the menu, found and fixed:** the player setup page of the menu crashed the board on 24 December. The menu was
+built with the original `cl_entity_t` (3000 bytes), the engine with the shortened one (1212 bytes), so filling in the
+player model overwrote what lies behind it. The simulator crashed the same way. Since the fix all 36 pages that can be
+opened by name work there in both games; on the board the page has not been opened again.
+
+**25 December 2026, Counter-Strike 1.6:** copied from Steam with the card tool (1,149 files, 251 MB, 49 s). The board joined
+`de_dust2` on Valve's server (HLDS 10211, `sv_lan 1`) on the PC and shows the team menu; the picture read back over the
+serial console looks right. Alone on the server, before choosing a team: 19 to 23 FPS at 512x300, ping 45 to 87 ms, no
+loss, 9.1 MB PSRAM free. **Loading took 36 s**, against 7 to 11 s for Half-Life maps, and the reason is not known yet.
 
 Needs the board, a card with your own game files, a keyboard and a mouse. Save the present firmware first (see the
 [guide](README.md#build)). Do the steps in this order and stop at the first one that fails; keep the serial log.

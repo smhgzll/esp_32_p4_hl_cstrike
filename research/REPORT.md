@@ -15,7 +15,8 @@
   200x120, 15 at 512x300, with display, sound and USB but no network ([numbers](../docs/lcd7b/TESTS.md#first-session-on-the-board)).
 - **It plays on a real server over Wi-Fi.** On the same day the board joined Valve's server on a PC in the same network,
   with a second player: 43 to 58 frames per second on `crossfire` and no lost packets in the minute measured.
-  Counter-Strike has not been measured on the board.
+  On 25 December it joined Counter-Strike 1.6 the same way: `de_dust2` at 19 to 23 frames per second at 512x300 before
+  choosing a team, after 36 s of loading. Playing it has not been measured yet.
 
 How sure a statement is: **source** = read in the code, **simulated** = ran on a PC with the firmware's sources and the
 board's memory limits, **author** = published by someone else and not repeated, **estimate** = calculated.
