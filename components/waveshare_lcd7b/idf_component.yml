@@ -1,0 +1,4 @@
+## The panel's own driver, not the Waveshare BSP (which pulls in LVGL).
+dependencies:
+  idf: ">=5.5.0,<5.6.0"
+  espressif/esp_lcd_ek79007: "==2.0.2~1"

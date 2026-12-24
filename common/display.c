@@ -6,12 +6,16 @@
 #include "driver/gpio.h"
 #include "driver/ledc.h"
 #include "driver/ppa.h"
+#ifdef LAKESHARK_XASH_LCD7B
+#include "waveshare_lcd7b.h"
+#else
+#include "esp_lcd_st7701.h"
+#endif
 #include "esp_attr.h"
 #include "esp_check.h"
 #include "esp_heap_caps.h"
 #include "esp_lcd_mipi_dsi.h"
 #include "esp_lcd_panel_ops.h"
-#include "esp_lcd_st7701.h"
 #include "esp_ldo_regulator.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
@@ -25,6 +29,16 @@
 #include "tdisplay.h"
 enum { LCD_WIDTH = TD_H, LCD_HEIGHT = TD_W };
 #define LCD_MHZ 48
+#elif defined(LAKESHARK_XASH_LCD7B)
+enum { LCD_WIDTH = LCD7B_WIDTH, LCD_HEIGHT = LCD7B_HEIGHT };
+#define LCD_MHZ 52
+/* The PPA scales in 1/16 steps. Take the largest step that fits and centre the picture. */
+enum {
+    SCALE16_X = LCD_WIDTH * 16 / GAME_WIDTH, SCALE16_Y = LCD_HEIGHT * 16 / GAME_HEIGHT,
+    SCALE16 = SCALE16_X < SCALE16_Y ? SCALE16_X : SCALE16_Y,
+    VIEW_WIDTH = GAME_WIDTH * SCALE16 / 16, VIEW_HEIGHT = GAME_HEIGHT * SCALE16 / 16,
+    VIEW_X = (LCD_WIDTH - VIEW_WIDTH) / 2, VIEW_Y = (LCD_HEIGHT - VIEW_HEIGHT) / 2,
+};
 #else
 #define LCD_MHZ CONFIG_LS_GAME_DPI_CLOCK_MHZ
 #include "waveshare43_panel.inc"
@@ -58,6 +72,8 @@ static esp_err_t panel_init(void)
 {
 #ifdef LAKESHARK_XASH_TDISPLAY
     return td_panel(&panel);
+#elif defined(LAKESHARK_XASH_LCD7B)
+    return lcd7b_panel_init(2, &panel);
 #else
     const ledc_timer_config_t backlight_timer = {
         .speed_mode = LEDC_LOW_SPEED_MODE, .timer_num = LEDC_TIMER_1,
@@ -163,6 +179,8 @@ esp_err_t game_display_brightness(unsigned percent)
 {
 #ifdef LAKESHARK_XASH_TDISPLAY
     return td_brightness(percent);
+#elif defined(LAKESHARK_XASH_LCD7B)
+    return lcd7b_brightness(percent);
 #else
     if (percent > 100) return ESP_ERR_INVALID_ARG;
     ESP_RETURN_ON_ERROR(ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, 1023 * percent / 100),
@@ -177,6 +195,8 @@ esp_err_t game_display_blank_for_restart(void)
 {
 #ifdef LAKESHARK_XASH_TDISPLAY
     return td_brightness(0);
+#elif defined(LAKESHARK_XASH_LCD7B)
+    return lcd7b_brightness(0);
 #else
     // The GPIO matrix inverts the channel output, so LEDC idle-low turns the backlight off.
     ESP_RETURN_ON_ERROR(ledc_stop(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, 0), TAG, "blank backlight");
@@ -216,8 +236,14 @@ static esp_err_t present_slot(unsigned source)
             .pic_w = LCD_WIDTH, .pic_h = LCD_HEIGHT, .srm_cm = PPA_SRM_COLOR_MODE_RGB565,
 #ifdef LAKESHARK_XASH_TDISPLAY
             .block_offset_x = TD_TOP, .block_offset_y = TD_SIDE,
+#elif defined(LAKESHARK_XASH_LCD7B)
+            .block_offset_x = VIEW_X, .block_offset_y = VIEW_Y,
 #endif
         },
+#ifdef LAKESHARK_XASH_LCD7B
+        .rotation_angle = PPA_SRM_ROTATION_ANGLE_180,
+        .scale_x = SCALE16 / 16.0f, .scale_y = SCALE16 / 16.0f, .mode = PPA_TRANS_MODE_BLOCKING,
+#else
         .rotation_angle = PPA_SRM_ROTATION_ANGLE_90,
 #ifdef LAKESHARK_XASH_TDISPLAY
         .scale_x = (float)TD_VIEW_W / GAME_WIDTH, .scale_y = (float)TD_VIEW_H / GAME_HEIGHT,
@@ -225,6 +251,7 @@ static esp_err_t present_slot(unsigned source)
 #else
         .scale_x = (float)LCD_HEIGHT / GAME_WIDTH,
         .scale_y = (float)LCD_WIDTH / GAME_HEIGHT, .mode = PPA_TRANS_MODE_BLOCKING,
+#endif
 #endif
     };
 #ifdef LAKESHARK_XASH_TDISPLAY
@@ -322,3 +349,13 @@ unsigned game_display_scale_us(void)
 {
     return atomic_load_explicit(&scale_us, memory_order_relaxed);
 }
+
+#ifdef LAKESHARK_XASH_LCD7B
+void game_display_view(int *x, int *y, int *width, int *height)
+{
+    *x = VIEW_X;
+    *y = VIEW_Y;
+    *width = VIEW_WIDTH;
+    *height = VIEW_HEIGHT;
+}
+#endif

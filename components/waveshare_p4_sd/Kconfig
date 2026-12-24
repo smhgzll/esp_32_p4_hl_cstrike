@@ -1,0 +1,11 @@
+menu "Waveshare P4 microSD"
+
+    config WAVESHARE_P4_SD_SINGLE_SECTOR_WRITES
+        bool "Write one sector at a time"
+        default n
+        help
+            Multi-sector writes stall on some ESP32-P4 rev 3.x boards (espressif/esp-idf#19361).
+            Applies once waveshare_p4_sd_cache_sectors() has replaced the disk functions, so call it
+            before the first write.
+
+endmenu

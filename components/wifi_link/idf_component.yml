@@ -1,0 +1,7 @@
+## Wi-Fi through the board's ESP32-C6. The host side must match the C6's factory firmware: the LCD-7B ships
+## esp_hosted 1.4.x, and newer hosts do not talk to it.
+dependencies:
+  idf: ">=5.5,<5.6"
+  espressif/esp_hosted: "==1.4.7"
+  espressif/esp_wifi_remote: "==0.14.5"
+  espressif/eppp_link: "==1.1.6"

@@ -17,3 +17,5 @@ esp_err_t game_display_present(void);
 /* Wait for the last submitted buffer to complete a full LCD refresh. */
 esp_err_t game_display_wait_visible(void);
 unsigned game_display_scale_us(void);
+/* LCD-7B: the part of the panel the picture covers, to place touches in it. */
+void game_display_view(int *x, int *y, int *width, int *height);

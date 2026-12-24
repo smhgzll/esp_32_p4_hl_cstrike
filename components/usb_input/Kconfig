@@ -1,0 +1,9 @@
+config USB_INPUT_FORCE_FULL_SPEED
+    bool "Run the USB-A port at full speed (keyboard and mouse through any hub)"
+    depends on IDF_TARGET_ESP32P4
+    default y
+    help
+        ESP-IDF's host stack has no transaction translator support, so behind a high-speed hub it refuses
+        low-speed and full-speed devices, which is what keyboards and mice are. At full speed every hub works
+        as a plain USB 1.1 hub and needs no translator. Input devices lose nothing by it; turn this off only
+        if the port is used for storage.

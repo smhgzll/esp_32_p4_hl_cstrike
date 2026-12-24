@@ -97,7 +97,13 @@ static DRESULT cached_write(unsigned char pdrv, const unsigned char *buff, uint3
     (void)pdrv;
     xSemaphoreTake(cache_lock, portMAX_DELAY);
     cache_forget(sector, count);
+#if CONFIG_WAVESHARE_P4_SD_SINGLE_SECTOR_WRITES
+    bool ok = true;
+    for (unsigned i = 0; ok && i < count; ++i)
+        ok = sdmmc_write_sectors(card, buff + i * SECTOR_BYTES, sector + i, 1) == ESP_OK;
+#else
     const bool ok = sdmmc_write_sectors(card, buff, sector, count) == ESP_OK;
+#endif
     xSemaphoreGive(cache_lock);
     return ok ? RES_OK : RES_ERROR;
 }
