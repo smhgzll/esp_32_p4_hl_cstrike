@@ -59,7 +59,7 @@ index 7ad7ac36..e92d3b94 100644
  
  	MSG_Init( &msg, __func__, buffer, len );
 diff --git a/engine/client/cl_main.c b/engine/client/cl_main.c
-index aafe2567..82eb1f3a 100644
+index aafe2567..f3a411cb 100644
 --- a/engine/client/cl_main.c
 +++ b/engine/client/cl_main.c
 @@ -97,7 +97,13 @@ static CVAR_DEFINE_AUTO( topcolor, "0", FCVAR_USERINFO|FCVAR_ARCHIVE|FCVAR_FILTE
@@ -67,7 +67,7 @@ index aafe2567..82eb1f3a 100644
  CVAR_DEFINE_AUTO( rate, "25000", FCVAR_USERINFO|FCVAR_ARCHIVE|FCVAR_FILTERABLE, "player network rate" );
  
 +#if LAKESHARK_XASH_LCD7B
-+CVAR_DEFINE_AUTO( cl_ticket_generator, "steam", FCVAR_ARCHIVE|FCVAR_PRIVILEGED, "login to GoldSrc servers: \"steam\" asks the Steam broker for a ticket of your account, \"null\" sends none, for a server with sv_lan 1 on the local network" );
++CVAR_DEFINE_AUTO( cl_ticket_generator, "steam", FCVAR_ARCHIVE|FCVAR_PRIVILEGED, "login to GoldSrc servers: \"steam\" asks the Steam broker for a ticket of your account, \"null\" never does. Without a ticket only servers on the local network are joined" );
 +static CVAR_DEFINE_AUTO( cl_autoretry, "3", FCVAR_ARCHIVE, "reconnection attempts after the connection to a server timed out" );
 +static double lan_scan_time = -1000.0;
 +#else
@@ -76,7 +76,17 @@ index aafe2567..82eb1f3a 100644
  static CVAR_DEFINE_AUTO( cl_advertise_engine_in_name, "1", FCVAR_ARCHIVE|FCVAR_PRIVILEGED, "add [Xash3D] to the nickname when connecting to GoldSrc servers" );
  static CVAR_DEFINE_AUTO( cl_log_outofband, "0", FCVAR_ARCHIVE, "log out of band messages, can be useful for server admins and for engine debugging" );
  static CVAR_DEFINE_AUTO( cl_autorecord, "0", 0, "automatically start recording a demo after joining the server" );
-@@ -1256,6 +1262,36 @@ void CL_SendGoldSrcConnectPacket( connprotocol_t proto, netadr_t adr, int challe
+@@ -1188,7 +1194,9 @@ static void CL_WriteSteamTicket( sizebuf_t *send )
+ 	char buf[768] = { 0 }; // setti and steamemu return 768
+ 	int i = sizeof( buf );
+ 
++#if !LAKESHARK_XASH_LCD7B // there only for a server on the local network, see CL_SteamLoginAllowed
+ 	if( !Q_strcmp( cl_ticket_generator.string, "null" ))
++#endif
+ 	{
+ 		MSG_WriteBytes( send, buf, 512 ); // specifically 512 bytes of zeros
+ 		return;
+@@ -1256,6 +1264,32 @@ void CL_SendGoldSrcConnectPacket( connprotocol_t proto, netadr_t adr, int challe
  	Con_Printf( "Trying to connect with GoldSrc %i protocol\n", gs_proto );
  }
  
@@ -86,26 +96,22 @@ index aafe2567..82eb1f3a 100644
 +CL_SteamLoginAllowed
 +
 +This build makes no tickets of its own. A server that checks Steam accounts gets
-+a ticket of the player's account through the broker or is not joined at all; only
-+a server on the player's own network may be tried without one
++a ticket of the player's account through the broker or is not joined at all. Only
++a server on the player's own network is tried without one, as with sv_lan 1 it
++doesn't look at the ticket; otherwise it refuses
 +=================
 +*/
 +static qboolean CL_SteamLoginAllowed( netadr_t adr )
 +{
-+	if( !Q_stricmp( cl_ticket_generator.string, "null" ))
++	if( NET_IsReservedAdr( adr ))
 +	{
-+		if( NET_IsReservedAdr( adr ))
-+			return true;
-+		Con_Printf( S_ERROR "cl_ticket_generator \"null\" is only for servers on the local network (sv_lan 1). Set it to \"steam\" and run the Steam broker on a PC.\n" );
++		if( Q_stricmp( cl_ticket_generator.string, "null" ))
++			Con_Printf( "No Steam broker: joining this local server without a Steam login\n" );
++		return true;
 +	}
-+	else if( !Q_stricmp( cl_ticket_generator.string, "steam" ))
-+	{
-+		Con_Printf( S_ERROR "This server needs a Steam login: run the Steam broker on a PC with Steam and set cl_steam_broker_addr to its address.\n" );
-+		if( NET_IsReservedAdr( adr ))
-+			Con_Printf( "Your own server on this network with sv_lan 1 can be joined after cl_ticket_generator null.\n" );
-+	}
-+	else Con_Printf( S_ERROR "cl_ticket_generator must be \"steam\" or \"null\"\n" );
 +
++	Con_Printf( S_ERROR "This server needs a Steam login. Run the Steam broker on a PC with Steam and enter its address in Options, Board\n" );
++	UI_ShowMessageBox( "Steam login needed.\nSet the broker in\nOptions, Board." );
 +	return false;
 +}
 +#endif
@@ -113,7 +119,7 @@ index aafe2567..82eb1f3a 100644
  /*
  =======================
  CL_SendConnectPacket
-@@ -1313,6 +1349,14 @@ static void CL_SendConnectPacket( connprotocol_t proto, int challenge )
+@@ -1313,6 +1347,14 @@ static void CL_SendConnectPacket( connprotocol_t proto, int challenge )
  			}
  		}
  
@@ -128,7 +134,7 @@ index aafe2567..82eb1f3a 100644
  		CL_SendGoldSrcConnectPacket( proto, adr, challenge, NULL, 0 );
  	}
  	else
-@@ -1434,6 +1478,11 @@ static void CL_CheckForResend( void )
+@@ -1434,6 +1476,11 @@ static void CL_CheckForResend( void )
  	if( cls.demoplayback || cls.state != ca_connecting )
  		return;
  
@@ -140,7 +146,7 @@ index aafe2567..82eb1f3a 100644
  	if( cl_resend.value < CL_MIN_RESEND_TIME )
  		Cvar_DirectSetValue( &cl_resend, CL_MIN_RESEND_TIME );
  	else if( cl_resend.value > CL_MAX_RESEND_TIME )
-@@ -1882,6 +1931,10 @@ void CL_Crashed( void )
+@@ -1882,6 +1929,10 @@ void CL_Crashed( void )
  	Host_WriteConfig();	// write config
  }
  
@@ -151,7 +157,7 @@ index aafe2567..82eb1f3a 100644
  /*
  =================
  CL_LocalServers_f
-@@ -1891,6 +1944,9 @@ static void CL_LocalServers_f( void )
+@@ -1891,6 +1942,9 @@ static void CL_LocalServers_f( void )
  {
  	Con_Printf( "Scanning for servers on the local network area...\n" );
  	NET_Config( true, true ); // allow remote
@@ -161,7 +167,7 @@ index aafe2567..82eb1f3a 100644
  
  	for( int i = 0; i < 10; i++ )
  	{
-@@ -1901,6 +1957,10 @@ static void CL_LocalServers_f( void )
+@@ -1901,6 +1955,10 @@ static void CL_LocalServers_f( void )
  
  		NET_NetadrSetType( &adr, NA_BROADCAST );
  		Netchan_OutOfBandPrint( NS_CLIENT, adr, A2A_INFO" %i", PROTOCOL_VERSION );
@@ -172,7 +178,7 @@ index aafe2567..82eb1f3a 100644
  
  		NET_NetadrSetType( &adr, NA_MULTICAST_IP6 );
  		Netchan_OutOfBandPrint( NS_CLIENT, adr, A2A_INFO" %i", PROTOCOL_VERSION );
-@@ -2306,6 +2366,16 @@ static void CL_ServerQueryChallenge( netadr_t from, int challenge )
+@@ -2306,6 +2364,16 @@ static void CL_ServerQueryChallenge( netadr_t from, int challenge )
  		CL_SendGoldSrcQuery( from, NETAPI_REQUEST_DETAILS, challenge );
  		return;
  	}
@@ -189,7 +195,7 @@ index aafe2567..82eb1f3a 100644
  }
  
  /*
-@@ -2694,7 +2764,7 @@ qboolean CL_IsFromConnectingServer( netadr_t from )
+@@ -2694,7 +2762,7 @@ qboolean CL_IsFromConnectingServer( netadr_t from )
  
  static void CL_HandleTestPacket( netadr_t from, sizebuf_t *msg )
  {
@@ -198,7 +204,7 @@ index aafe2567..82eb1f3a 100644
  	dword	crcValue;
  	int	realsize;
  	dword	crcValue2 = 0;
-@@ -2726,7 +2796,7 @@ static void CL_HandleTestPacket( netadr_t from, sizebuf_t *msg )
+@@ -2726,7 +2794,7 @@ static void CL_HandleTestPacket( netadr_t from, sizebuf_t *msg )
  	}
  
  	// reading test buffer
@@ -207,7 +213,7 @@ index aafe2567..82eb1f3a 100644
  
  	// procssing the CRC
  	CRC32_ProcessBuffer( &crcValue2, recv_buf, realsize );
-@@ -2946,7 +3016,11 @@ static void CL_ErrorMsg( const char *c, const char *args, netadr_t from, sizebuf
+@@ -2946,7 +3014,11 @@ static void CL_ErrorMsg( const char *c, const char *args, netadr_t from, sizebuf
  	else if( c[0] == S2C_GOLDSRC_REJECT_BADPASSWORD )
  	{
  		if( !Q_strnicmp( &c[1], "BADPASSWORD", 11 ))
@@ -220,7 +226,7 @@ index aafe2567..82eb1f3a 100644
  		else
  			Q_snprintf( formatted_msg, sizeof( formatted_msg ), "^3Server message^7\n%s", args + 1 );
  	}
-@@ -3358,7 +3432,18 @@ static void CL_ReadPackets( void )
+@@ -3358,7 +3430,18 @@ static void CL_ReadPackets( void )
  		if( host.realtime - cls.netchan.last_received > cl_timeout.value )
  		{
  			Con_Printf( "\nServer connection timed out.\n" );
@@ -239,7 +245,7 @@ index aafe2567..82eb1f3a 100644
  			return;
  		}
  	}
-@@ -3547,10 +3632,10 @@ void CL_ProcessFile( qboolean successfully_received, const char *filename )
+@@ -3547,10 +3630,10 @@ void CL_ProcessFile( qboolean successfully_received, const char *filename )
  
  		if( cl.resourcesneeded.pNext == &cl.resourcesneeded )
  		{
@@ -252,7 +258,7 @@ index aafe2567..82eb1f3a 100644
  
  			if( CL_PrecacheResources( ))
  				CL_RegisterResources( &msg, cls.net_protocol );
-@@ -3935,6 +4020,9 @@ static void CL_InitLocal( void )
+@@ -3935,6 +4018,9 @@ static void CL_InitLocal( void )
  	cl.resourcesonhand.pNext = cl.resourcesonhand.pPrev = &cl.resourcesonhand;
  
  	Cvar_RegisterVariable( &cl_ticket_generator );
@@ -421,6 +427,22 @@ index 1df2cf33..2b7781b1 100644
  
  //
  // cl_render.c
+diff --git a/engine/client/console.c b/engine/client/console.c
+index 09cd8765..c1a0d3a5 100644
+--- a/engine/client/console.c
++++ b/engine/client/console.c
+@@ -31,7 +31,11 @@ static CVAR_DEFINE_AUTO( con_charset, "cp1251", FCVAR_ARCHIVE, "console font cha
+ static CVAR_DEFINE_AUTO( con_fontscale, "1.0", FCVAR_ARCHIVE, "scale font texture" );
+ static CVAR_DEFINE_AUTO( con_fontnum, "-1", FCVAR_ARCHIVE, "console font number (0, 1 or 2), -1 for autoselect" );
+ static CVAR_DEFINE_AUTO( con_color, "240 180 24", FCVAR_ARCHIVE, "set a custom console color" );
++#if LAKESHARK_XASH_LCD7B // half the width of the picture
++static CVAR_DEFINE_AUTO( scr_drawversion, "0", FCVAR_ARCHIVE, "draw version in menu or screenshots, doesn't affect console" );
++#else
+ static CVAR_DEFINE_AUTO( scr_drawversion, "1", FCVAR_ARCHIVE, "draw version in menu or screenshots, doesn't affect console" );
++#endif
+ static CVAR_DEFINE_AUTO( con_oldfont, "0", 0, "use legacy font from gfx.wad, might be missing or broken" );
+ static CVAR_DEFINE_AUTO( con_showcompletion, "1", FCVAR_ARCHIVE, "perform simplified autocompletion while typing" );
+ 
 diff --git a/engine/client/dll_int/cl_game.c b/engine/client/dll_int/cl_game.c
 index b62dec37..e231d78e 100644
 --- a/engine/client/dll_int/cl_game.c

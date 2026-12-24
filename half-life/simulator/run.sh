@@ -13,8 +13,9 @@ for folder in "$games"/*/; do
     name=$(basename "$folder")
     [ -e "$folder/liblist.gam" ] && binds+=(--ro-bind "$folder" "/sdcard/games/$name")
 done
+resolver=$(realpath -m /etc/resolv.conf) # often a link into /run
 exec bwrap --ro-bind /usr /usr --symlink usr/lib /lib --symlink usr/lib64 /lib64 --symlink usr/bin /bin \
-    --ro-bind /etc /etc --proc /proc --dev /dev --tmpfs /tmp --bind "$state" /state --ro-bind "$sim" /sim \
+    --ro-bind /etc /etc --ro-bind-try "$resolver" "$resolver" --proc /proc --dev /dev --tmpfs /tmp --bind "$state" /state --ro-bind "$sim" /sim \
     --bind "$state/card" /sdcard "${binds[@]}" --chdir /state --die-with-parent \
     ${SIM_PSRAM:+--setenv SIM_PSRAM "$SIM_PSRAM"} --setenv SIM_NVS /state/nvs --setenv SIM_SHOTS /state/shots --setenv SIM_MODULES /sim/modules.bin \
     --setenv SIM_MODULES_PC /sim /sim/xash-sim

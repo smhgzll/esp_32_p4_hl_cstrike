@@ -51,12 +51,17 @@ if(NOT CMAKE_SCRIPT_MODE_FILE)
     # The console font draws at native pixel height even when the menu scales down.
     menu_adapt("controls/Table.cpp" "iStrokeWidth = uiStatic.outlineWidth;"
         "iStrokeWidth = uiStatic.outlineWidth;\n\tif( ScreenWidth < 640 ) { int glyphHeight = 0; EngFuncs::ConsoleStringLen( \"Mg\", NULL, &glyphHeight ); m_scChSize = Q_max( m_scChSize, glyphHeight ); }")
+    menu_adapt("BaseMenu.cpp" "\tmodulate = color;\n\n\tif( justify & QM_TOP )"
+        "\tmodulate = color;\n\n\tif( ScreenWidth < 640 ) { int glyphHeight = 0; EngFuncs::ConsoleStringLen( \"Mg\", NULL, &glyphHeight ); if( h >= glyphHeight * 2 ) charH = Q_max( charH, glyphHeight ); }\n\n\tif( justify & QM_TOP )")
     menu_adapt("controls/Table.cpp" "int selColor = PackRGB( 80, 56, 24 );"
         "if( ScreenWidth < 640 ) UI_FillRect( m_scPos, m_scSize, uiColorBlack );\n\tint selColor = PackRGB( 80, 56, 24 );")
     menu_adapt("menus/LoadGame.cpp" "void OnDeleteEntry( int line ) override;"
         "void OnActivateEntry( int line ) override;\n\tvoid OnDeleteEntry( int line ) override;")
     menu_adapt("menus/LoadGame.cpp" "void CMenuSavesListModel::OnDeleteEntry( int line )"
         "void CMenuSavesListModel::OnActivateEntry( int line )\n{\n\tif( IsValidIndex( line ) && !parent->IsSaveMode() ) parent->LoadGame();\n}\n\nvoid CMenuSavesListModel::OnDeleteEntry( int line )")
+    # compile_ref_soft.py keeps every fourth pixel of these tiles, the layout means their size in the file.
+    menu_adapt("controls/BackgroundBitmap.cpp" "\t\timg.size.w = EngFuncs::PIC_Width( img.hImage );\n\t\timg.size.h = EngFuncs::PIC_Height( img.hImage );\n\n\t\ts_SteamBackground"
+        "\t\timg.size.w = EngFuncs::PIC_Width( img.hImage ) * 4;\n\t\timg.size.h = EngFuncs::PIC_Height( img.hImage ) * 4;\n\n\t\ts_SteamBackground")
     if("$ENV{LAKESHARK_XASH_LCD7B}" STREQUAL "ON")
         menu_adapt("menus/Configuration.cpp" "class CMenuOptions: public CMenuFramework"
             "void UI_WiFi_Menu( void );\nvoid UI_Board_Menu( void );\n\nclass CMenuOptions: public CMenuFramework")
@@ -75,6 +80,49 @@ if(NOT CMAKE_SCRIPT_MODE_FILE)
         menu_adapt("controls/BaseWindow.cpp" "\tEnableTransition( ANIM_CLOSING );"
             "\tif( uiStatic.textInput ) UI_EnableTextInput( false );\n\tEnableTransition( ANIM_CLOSING );")
         menu_adapt("BaseMenu.cpp" "\tif( uiStatic.textInput )\n\t{\n\t\tuiStatic.menu.InputMethodResized();\n\n\t\treturn 0;\n\t}\n" "")
+        # The server list with 256 columns of pixels: short names, fewer filters, room for the numbers.
+        menu_adapt("menus/ServerBrowser.cpp" "\tm_bFullRefresh = true;\n\n\tif( m_bLanOnly )\n\t{\n\t\tgameList.SetRect( 360, 230, -20, 465 );"
+"\tm_bFullRefresh = true;
+
+\tconst bool small = ScreenWidth < 400;
+\tjoinGame->szName = small ? L( \"Join\" ) : L( \"Join game\" );
+\tcreateGame->szName = small ? L( \"Create\" ) : L( \"GameUI_GameMenu_CreateServer\" );
+\tviewGameInfo->szName = small ? L( \"Info\" ) : L( \"View game info\" );
+\taddServer->szName = small ? L( \"Add\" ) : L( \"Add server\" );
+\tgameList.SetHeaderText( COLUMN_PLAYERS, small ? \"#\" : L( \"Players\" ));
+\tgameList.SetColumnWidth( COLUMN_FAVORITE, small ? 0.0f : 32.0f, true );
+\tgameList.SetColumnWidth( COLUMN_PLAYERS, small ? 175.0f : 100.0f, true );
+\tgameList.SetColumnWidth( COLUMN_PING, small ? 150.0f : 120.0f, true );
+\t// a width of -10 takes no room in the row below
+\tfilterPing.SetSize( small ? -10 : 70, small ? 58 : 30 );
+\tfilterEmpty.SetSize( small ? 250 : 120, small ? 58 : 30 );
+\tfilterFull.SetSize( small ? -10 : 120, small ? 58 : 30 );
+\tfilterMap.SetSize( 200, small ? 58 : 30 );
+\tfilterProtocol.SetSize( small ? 280 : 130, small ? 58 : 30 );
+\tfilterPing.SetVisibility( !small );
+\tfilterFull.SetVisibility( !small );
+
+\tif( m_bLanOnly )
+\t{
+\t\tgameList.SetRect( 360, 230, -20, small ? 435 : 465 );")
+        menu_adapt("menus/ServerBrowser.cpp" "snprintf( pingstr, sizeof( pingstr ), \"%.f ms\", ping * 1000 );"
+            "snprintf( pingstr, sizeof( pingstr ), ScreenWidth < 400 ? \"%.f\" : \"%.f ms\", ping * 1000 );")
+        menu_adapt("menus/ServerBrowser.cpp" "bound( 100, tableWidth - fixedWidth, 200 );" "bound( 100, tableWidth - fixedWidth, small ? 400 : 200 );")
+        menu_adapt("menus/ServerBrowser.cpp" "tabSwitch.iFgTextColor = uiInputFgColor - 0x00151515; // bit darker" "tabSwitch.iFgTextColor = uiColorWhite;")
+        # One line of text instead of four, the usual kind of server, and the cursor in the address.
+        menu_adapt("menus/ServerBrowser.cpp" "L( \"Enter server Internet address\\\\n(e.g., 209.255.10.255:27015)\" )" "L( \"Address and port\" )")
+        menu_adapt("menus/ServerBrowser.cpp" "serverProtocol.SetCurrentValue( 0.0f );" "serverProtocol.SetCurrentValue( 1.0f );")
+        menu_adapt("menus/ServerBrowser.cpp" "\taddServerBox.Show();" "\taddServerBox.Show();\n\taddServerBox.SetCursorToItem( addressField );")
+        # A server added by hand would be forgotten when the page is left.
+        menu_adapt("menus/ServerBrowser.cpp" "favlist_entry_t entry( addressField.GetBuffer(), proto, false );" "favlist_entry_t entry( addressField.GetBuffer(), proto );")
+        menu_adapt("menus/ServerBrowser.cpp" "server_t serv( adr, fakeInfoString, false, true );\n\tserv.UpdateData();\n\tserv.SetPing( MAX_PING );\n\tm_InternetServers[2]"
+            "server_t serv( adr, fakeInfoString, true, true );\n\tserv.UpdateData();\n\tserv.SetPing( MAX_PING );\n\tm_InternetServers[2]")
+        menu_adapt("menus/ServerBrowser.cpp" "gameListModel.AddServerToList( adr, fakeInfoString, false, true );\n\t}\n\n\tentry.QueryServer"
+            "gameListModel.AddServerToList( adr, fakeInfoString, true, true );\n\t}\n\n\tentry.QueryServer")
+        menu_adapt("menus/ServerBrowser.cpp" "\tentry.QueryServer();\n\tUI_MenuResetPing_f();" "\tentry.QueryServer();\n\tUI_MenuResetPing_f();\n\tSaveLists();")
+        menu_adapt("menus/ServerBrowser.cpp" "\t\t\t\tfavoritesList.FastRemove( i );\n\t\t\t\tbreak;\n\t\t\t}\n\t\t}\n\t}\n"
+            "\t\t\t\tfavoritesList.FastRemove( i );\n\t\t\t\tbreak;\n\t\t\t}\n\t\t}\n\t}\n\tSaveLists();\n")
+        menu_adapt("controls/Table.cpp" "flFixedSumm) * columns[i].flWidth / flDynamicSumm;" "flFixedSumm) * columns[i].flWidth / flDynamicSumm;\n\n\t\tif( sz.w <= 0 ) continue; // hidden")
         menu_adapt("menus/ServerBrowser.cpp" "menu_internetgames->askPassword.Show();"
             "menu_internetgames->askPassword.Show();\n\t\t\tmenu_internetgames->askPassword.SetCursorToItem( menu_internetgames->password );")
         # 40 is meant for a screen of 768 lines, here it can be a quarter of the picture.

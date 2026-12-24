@@ -29,6 +29,9 @@ static const char *resolve(const char *path, char buffer[PATH_CAPACITY], bool wr
         errno = EACCES;
         return NULL;
     }
+    // Files from a server are written to "valve/../valve_downloads/...": FatFs has no "..", so drop the pair here.
+    const char *up = path[0] == '/' ? NULL : strchr(path, '/');
+    if (up && up != path && path[0] != '.' && strncmp(up, "/../", 4) == 0) path = up + 4;
     for (const char *part = path; *part;) {
         const char *slash = strchr(part, '/');
         size_t size = slash ? (size_t)(slash - part) : strlen(part);
