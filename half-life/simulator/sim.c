@@ -4,7 +4,7 @@
 #include "display.h"
 #include "driver/uart.h"
 #include "esp_elf.h"
-#include "esp_heap_caps.h"
+#include "esp_heap_caps_init.h"
 #include "esp_log.h"
 #include "esp_partition.h"
 #include "esp_rom_crc.h"
@@ -75,6 +75,8 @@ const char *esp_err_to_name(esp_err_t error)
 
 typedef struct { tlsf_t tlsf; char *base; size_t size, free, low; } heap;
 static heap psram, sram;
+static heap region;  // heap_caps_add_region_with_caps(): one, inside the PSRAM heap
+static uint32_t region_caps;
 static heap dma;  // CONFIG_SPIRAM_MALLOC_RESERVE_INTERNAL: only for requests that name internal or DMA memory
 static size_t small[8];  // bytes in live blocks of up to 64, 128, ... 8192 bytes 
 static pthread_mutex_t heap_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -96,6 +98,12 @@ static void heap_open(heap *h, size_t size)
     h->free = h->low = size - tlsf_size(h->tlsf);
 }
 
+/* SIM_BLOCKS=<bytes>: when about that many bytes are requested, and at each !heap, shots/blocks<n>.txt gets every block
+   of the PSRAM heap and of the area for small blocks, with the functions that allocated it. */
+enum { TRACED = 1 << 20, TRACE_DEPTH = 9 };
+static struct trace { void *block, *from[TRACE_DEPTH]; } *traces;
+static size_t trace_size;
+
 /* The board's memory after the firmware image: PSRAM less code, constants and .bss; internal RAM as reported
    by the link. build.py passes the numbers of the firmware build. */
 __attribute__((constructor(101))) static void heaps_open(void)
@@ -103,11 +111,14 @@ __attribute__((constructor(101))) static void heaps_open(void)
     heap_open(&psram, atoi(setting("SIM_PSRAM", "0")) ?: SIM_PSRAM_BYTES);
     heap_open(&sram, SIM_SRAM_BYTES - SIM_RESERVE);
     heap_open(&dma, SIM_RESERVE);
+    trace_size = atoi(setting("SIM_BLOCKS", "0"));
+    if (trace_size) traces = mmap(NULL, TRACED * sizeof(*traces), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
 }
 
 static heap *owner(const void *p)
 {
     const char *c = p;
+    if (region.base && c >= region.base && c < region.base + region.size) return &region;
     if (c >= psram.base && c < psram.base + psram.size) return &psram;
     if (c >= dma.base && c < dma.base + dma.size) return &dma;
     return c >= sram.base && c < sram.base + sram.size ? &sram : NULL;
@@ -122,19 +133,59 @@ static void *heap_take(heap *h, size_t align, size_t size)
     return p;
 }
 
+static struct trace *trace_of(void *p, bool add)
+{
+    for (unsigned i = (uintptr_t)p / 4 * 2654435761u >> 12;; i = (i + 1) % TRACED)
+        if (traces[i].block == p || (add && !traces[i].block)) return &traces[i];
+        else if (!traces[i].block) return NULL;
+}
+
+static bool write_block(void *p, size_t size, int used, void *out)
+{
+    const struct trace *t = used ? trace_of(p, false) : NULL;
+    fprintf(out, "%zu %zu %s", (size_t)((char *)p - psram.base), size, used ? "used" : "free");
+    for (int i = 0; t && i < TRACE_DEPTH && t->from[i]; ++i) fprintf(out, " %p", t->from[i]);
+    fputc('\n', out);
+    return true;
+}
+
+static void trace_request(size_t size)
+{
+    static int count;
+    char name[256];
+    if (size && (size < trace_size || size > trace_size + trace_size / 50)) return;
+    snprintf(name, sizeof(name), "%s/blocks%d.txt", setting("SIM_SHOTS", "."), ++count);
+    FILE *out = fopen(name, "w");
+    pthread_mutex_lock(&heap_lock);
+    if (out) tlsf_walk_pool(tlsf_get_pool(psram.tlsf), write_block, out);
+    if (out && region.base) tlsf_walk_pool(tlsf_get_pool(region.tlsf), write_block, out);
+    pthread_mutex_unlock(&heap_lock);
+    if (out) fclose(out);
+}
+
 static void *take(size_t align, size_t size, uint32_t caps)
 {
     if (!size) return NULL;
+    void *from[TRACE_DEPTH + 2] = {0};
+    if (traces) backtrace(from, TRACE_DEPTH + 2), trace_request(size);
     heap *first = &sram, *second = &psram;
-    if (caps & MALLOC_CAP_SPIRAM) first = &psram, second = NULL;
+    const bool probe = caps & region_caps || (caps & MALLOC_CAP_DEFAULT && caps & MALLOC_CAP_INTERNAL);
+    if (caps & region_caps) first = &region, second = NULL;
+    else if (probe) second = NULL;
+    else if (caps & MALLOC_CAP_SPIRAM) first = &psram, second = NULL;
     else if (caps & (MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA)) second = &dma;
     else if (size > SIM_ALWAYS_INTERNAL) first = &psram, second = &sram;
     pthread_mutex_lock(&heap_lock);
     void *p = heap_take(first, align, size);
     if (!p && second) p = heap_take(second, align, size);
-    if (!p) ++failures;
+    if (!p) failures += !probe;
     else *size_class(tlsf_block_size(p)) += tlsf_block_size(p);
-    const unsigned failed = p ? 0 : failures;
+    if (p && traces) {
+        struct trace *t = trace_of(p, true);
+        t->block = p;
+        memcpy(t->from, from + 2, sizeof(t->from));
+    }
+    const unsigned failed = p || probe ? 0 : failures;
     pthread_mutex_unlock(&heap_lock);
     if (failed && failed <= 20 && size > 256 * 1024) {  // addr2line -e xash-sim tells where it came from
         void *frames[14];
@@ -173,7 +224,7 @@ void *heap_caps_realloc(void *p, size_t size, uint32_t caps)
     if (!h) return __real_realloc(p, size);
     pthread_mutex_lock(&heap_lock);
     const size_t before = tlsf_block_size(p);
-    void *grown = tlsf_realloc(h->tlsf, p, size);
+    void *grown = h == &region ? NULL : tlsf_realloc(h->tlsf, p, size);  // its capabilities don't match
     if (grown) {
         *size_class(before) -= before;
         *size_class(tlsf_block_size(grown)) += tlsf_block_size(grown);
@@ -187,6 +238,18 @@ void *heap_caps_realloc(void *p, size_t size, uint32_t caps)
     memcpy(grown, p, before < size ? before : size);
     heap_caps_free(p);
     return grown;
+}
+
+size_t heap_caps_get_allocated_size(void *p) { return tlsf_block_size(p); }
+
+esp_err_t heap_caps_add_region_with_caps(const uint32_t caps[], intptr_t start, intptr_t end)
+{
+    if (region.base) return ESP_FAIL;
+    region.base = (char *)start, region.size = end - start;
+    region.tlsf = tlsf_create_with_pool(region.base, region.size, region.size);
+    region.free = region.low = region.size - tlsf_size(region.tlsf);
+    region_caps = caps[0];
+    return ESP_OK;
 }
 
 static bool largest_block(void *p, size_t size, int used, void *out)
@@ -211,9 +274,8 @@ size_t heap_caps_get_largest_free_block(uint32_t caps)
 }
 bool esp_ptr_internal(const void *p) { return owner(p) != &psram; }
 
-void *__wrap_malloc(size_t size) { return take(0, size, MALLOC_CAP_DEFAULT); }
-void *__wrap_calloc(size_t count, size_t size) { return heap_caps_calloc(count, size, MALLOC_CAP_DEFAULT); }
-void *__wrap_realloc(void *p, size_t size) { return heap_caps_realloc(p, size, MALLOC_CAP_DEFAULT); }
+void *heap_caps_malloc_default(size_t size) { return take(0, size, MALLOC_CAP_DEFAULT); }  // small_blocks.c has malloc
+void *heap_caps_realloc_default(void *p, size_t size) { return heap_caps_realloc(p, size, MALLOC_CAP_DEFAULT); }
 void __wrap_free(void *p) { heap_caps_free(p); }
 
 /* ---- The card's FAT file system does not distinguish case. */
@@ -376,8 +438,9 @@ static void heap_report(const char *when)
 {
     fflush(stdout);
     printf("[sim] %s: PSRAM free %zu KB, lowest %zu KB, largest block %zu KB; SRAM free %zu KB, lowest %zu KB, "
-           "reserve %zu KB; failed allocations %u; main stack left %u B\n", when, psram.free / 1024, psram.low / 1024,
+           "reserve %zu KB; small area %zu KB, lowest %zu KB; failed allocations %u; main stack left %u B\n", when, psram.free / 1024, psram.low / 1024,
            heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM) / 1024, sram.free / 1024, sram.low / 1024, dma.free / 1024,
+           region.free / 1024, region.low / 1024,
            failures, uxTaskGetStackHighWaterMark(NULL));
     printf("[sim] %s: KB in malloc blocks up to", when);
     for (int i = 0; i < 8; ++i) printf(i < 7 ? " %d:%zu" : " more:%zu", 64 << i, small[i] / 1024);
@@ -756,7 +819,10 @@ static void *console(void *unused)
             if (finger) finger_x = a, finger_y = b;
             finger_changed = true;
             pthread_mutex_unlock(&input_lock);
-        } else if (sscanf(line, "!heap %199s", name) == 1) heap_report(name);
+        } else if (sscanf(line, "!heap %199s", name) == 1) {
+            heap_report(name);
+            if (traces) trace_request(0);
+        }
         else if (!strncmp(line, "!quit", 5)) {
             heap_report("end");
             printf("[sim] %u frames, %u audio blocks with sound\n", frames, loud_blocks);

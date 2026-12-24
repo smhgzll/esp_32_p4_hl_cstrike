@@ -55,7 +55,8 @@ def main():
     out = args.output.resolve()
     firmware = args.firmware.resolve()
     (out / "obj").mkdir(parents=True, exist_ok=True)
-    machine = MACHINE + (["-fsanitize=address"] if args.asan else [])
+    # The static library comes with a 32-bit capable gcc, the shared one is often a separate package.
+    machine = MACHINE + (["-fsanitize=address", "-static-libasan"] if args.asan else [])
 
     commands = json.loads((firmware / "compile_commands.json").read_text())
     config = (firmware / "config/sdkconfig.h").read_text()
