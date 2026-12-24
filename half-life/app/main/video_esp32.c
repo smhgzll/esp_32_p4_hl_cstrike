@@ -393,6 +393,12 @@ int xash_surface_cache_can_grow(int current, int target)
     if (surface_cache_manual || memory_profile == 'C') return false;
 #endif
     const uint32_t psram = MALLOC_CAP_SPIRAM;
+#ifdef LAKESHARK_XASH_LCD7B
+    if (target <= 1024 * 1024) {  // worth more than textures and models that can be read again
+        xash_make_room(target + 256 * 1024);
+        return heap_caps_get_largest_free_block(psram) >= (size_t)target + 256 * 1024;
+    }
+#endif
     return heap_caps_get_free_size(psram) >= (size_t)(target - current) + 4 * 1024 * 1024 &&
            heap_caps_get_largest_free_block(psram) >= (size_t)target + 256 * 1024;
 }

@@ -580,6 +580,49 @@ static inline pixel_t R_LightPixel( pixel_t source, int light )
     })
 
 
+def textures_on_demand(output):
+    """The host may drop a map's texture (model_cache_esp32.c). Ask for it before its pixels are read."""
+    header = output / "r_local.h"
+    adapt(header, header, {
+        "image_t *R_GetTexture( unsigned int texnum );": """image_t *R_GetTexture( unsigned int texnum );
+image_t *R_UseTexture( unsigned int texnum ); // for its pixels
+void xash_texture_use( unsigned int texnum );
+void R_DropTexture( int texnum );""",
+    })
+    image = output / "r_image.c"
+    adapt(image, image, {
+        "static inline pixel_t GL_PackSoftwarePixel": """void R_DropTexture( int texnum )
+{
+	GL_ReleaseUploadedPixels( &r_images[texnum] );
+}
+
+image_t *R_UseTexture( unsigned int texnum )
+{
+	xash_texture_use( texnum );
+	return R_GetTexture( texnum );
+}
+
+static inline pixel_t GL_PackSoftwarePixel""",
+        "\timage = &r_images[texnum];\n\n\tif( vid.rendermode == kRenderNormal )":
+            "\timage = R_UseTexture( texnum );\n\n\tif( vid.rendermode == kRenderNormal )",
+    })
+    edge = output / "r_edge.c"
+    adapt(edge, edge, {
+        "\tmiplevel = 0;\n\tcacheblock = R_GetTexture( pface": "\tmiplevel = 0;\n\tcacheblock = R_UseTexture( pface",
+        "SURF_DRAWTURB )\n\t{\n\t\tcacheblock = R_GetTexture( pface":
+            "SURF_DRAWTURB )\n\t{\n\t\tcacheblock = R_UseTexture( pface",
+    })
+    surface = output / "r_surf.c"
+    adapt(surface, surface, {
+        "\tif( surface->dlightframe == tr.framecount )\n\t{\n\t\t// invalidate dlight cache":
+            "\tR_UseTexture( r_drawsurf.image - R_GetTexture( 0 ));\n\n"
+            "\tif( surface->dlightframe == tr.framecount )\n\t{\n\t\t// invalidate dlight cache",
+        # Some maps stretch a texture over surfaces larger than the whole cache for this resolution.
+        '\t\tgEngfuncs.Host_Error( "%s: %i > cache size of %i", __func__, size, sc_size );':
+            "\t\tR_ResizeSurfaceCache(( size + size / 2 + 8191 ) & ~8191 );",
+    })
+
+
 def grow_surface_cache(output):
     header = output / "r_local.h"
     adapt(header, header, {
@@ -604,9 +647,13 @@ void R_LakeSharkSurfaceCacheFrame( void )
 	if( ls_checked_surface_cache || !sc_base )
 		return;
 	ls_checked_surface_cache = true;
-	const int target = 2 * 1024 * 1024;
-	if( !sw_surfcacheoverride.value && sc_size < target && xash_surface_cache_can_grow( sc_size, target ))
+	for( int target = 2 * 1024 * 1024; target >= 1024 * 1024; target /= 2 )
+	{
+		if( sw_surfcacheoverride.value || sc_size >= target || !xash_surface_cache_can_grow( sc_size, target ))
+			continue;
 		R_ResizeSurfaceCache( target );
+		break;
+	}
 }
 
 void R_LakeSharkSurfaceCacheUnloaded( void )
@@ -2159,6 +2206,8 @@ def main():
         if args.hot_iram:
             move_hot_code_to_iram(root / "ref/soft", output)
         compact_textures(root / "ref/soft/r_image.c", output / "r_image.c")
+        if args.low_memory >= 3:
+            textures_on_demand(output)
         compact_resample = compact_texture_resampling(root / "ref/common/ref_image.c", output / "ref_image.c")
     for directory in (root / "ref/soft", root / "ref/common"):
         sources = sorted(directory.glob("*.c"))

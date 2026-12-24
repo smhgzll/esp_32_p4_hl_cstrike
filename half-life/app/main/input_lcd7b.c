@@ -463,6 +463,7 @@ void xash_input_frame(void)
         local = SV_Active();
         Cvar_SetValue("cl_nopred", local);
     }
+    xash_model_cache_keep_free(768 * 1024);
 }
 
 void xash_consume_look(float *pitch, float *yaw) { (void)pitch; (void)yaw; }
@@ -470,7 +471,7 @@ void xash_note_save(const char *name) { (void)name; }
 
 /* ---- Performance overlay */
 
-enum { STAT_LINES = 10, STAT_COLUMNS = 40 };
+enum { STAT_LINES = 11, STAT_COLUMNS = 40 };
 static char stat_text[STAT_LINES][STAT_COLUMNS];
 static int stat_count;
 
@@ -505,6 +506,12 @@ static void stats_collect(unsigned frames, int64_t elapsed, unsigned worst_us)
               kib(heap_caps_get_minimum_free_size(sram)), kib(heap_caps_get_largest_free_block(sram)));
     stat_line("PSRAM %uK min %uK blk %uK", kib(heap_caps_get_free_size(psram)),
               kib(heap_caps_get_minimum_free_size(psram)), kib(heap_caps_get_largest_free_block(psram)));
+
+    static unsigned loads_before;
+    unsigned models, loads;
+    xash_model_cache_stats(&models, &loads);
+    stat_line("models %u in memory  %u read", models, loads - loads_before);
+    loads_before = loads;
 
     if (cls.state == ca_active) {
         const flow_t *in = &cls.netchan.flow[FLOW_INCOMING], *out = &cls.netchan.flow[FLOW_OUTGOING];

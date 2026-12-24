@@ -204,7 +204,7 @@ OUT=/path/to/build
 cd "$CS16"
 git submodule update --init 3rdparty/mainui_cpp
 git -C 3rdparty/mainui_cpp submodule update --init miniutl
-git apply /mnt/Games/Projects/esp_32_p4_hl/research/notes/cs16-client-esp32.patch
+git apply <this repository>/research/notes/cs16-client-esp32.patch
 
 cmake -S "$CS16" -B "$OUT" -G Ninja -Wno-dev \
   -DCMAKE_TOOLCHAIN_FILE="$P4/half-life/esp32p4-toolchain.cmake" \

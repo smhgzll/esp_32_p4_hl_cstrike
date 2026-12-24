@@ -395,6 +395,6 @@ HEAD lines in cl_parse.c: `CL_ParseServerData` 791, `CL_BatchResourceRequest` 39
 
 ## 9. Sources
 
-- Local checkouts in `/mnt/Games/Projects/esp_32_p4_hl/research/repos/`; ESP-IDF v5.5.6 source (Kconfig defaults).
+- Local checkouts in `research/repos/`; ESP-IDF v5.5.6 source (Kconfig defaults).
 - https://github.com/FWGS/steam-broker, https://github.com/FWGS/MultiEmulator, https://github.com/FWGS/server-list, https://github.com/FWGS/mainui_cpp, ReHLDS (sv_main.cpp, sv_steam3.cpp)
 - https://partner.steamgames.com/doc/api/steam_api, https://partner.steamgames.com/doc/webapi/IGameServersService, https://steamapi.xpaw.me/IGameServersService

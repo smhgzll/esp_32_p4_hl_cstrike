@@ -26,7 +26,7 @@ index 7ad7ac36..9f3a49c8 100644
  	fs_offset_t len;
  
 diff --git a/engine/client/cl_main.c b/engine/client/cl_main.c
-index aafe2567..fdce1a8f 100644
+index aafe2567..ac589d5b 100644
 --- a/engine/client/cl_main.c
 +++ b/engine/client/cl_main.c
 @@ -97,7 +97,13 @@ static CVAR_DEFINE_AUTO( topcolor, "0", FCVAR_USERINFO|FCVAR_ARCHIVE|FCVAR_FILTE
@@ -153,7 +153,20 @@ index aafe2567..fdce1a8f 100644
  	dword	crcValue;
  	int	realsize;
  	dword	crcValue2 = 0;
-@@ -3358,7 +3423,18 @@ static void CL_ReadPackets( void )
+@@ -2946,7 +3011,11 @@ static void CL_ErrorMsg( const char *c, const char *args, netadr_t from, sizebuf
+ 	else if( c[0] == S2C_GOLDSRC_REJECT_BADPASSWORD )
+ 	{
+ 		if( !Q_strnicmp( &c[1], "BADPASSWORD", 11 ))
+-			Q_snprintf( formatted_msg, sizeof( formatted_msg ), "^3Server message^7\n%s", args + 12 );
++		{
++			// GoldSrc sends only the word BADPASSWORD, without a text
++			const char *s = args + 12;
++			Q_snprintf( formatted_msg, sizeof( formatted_msg ), "^3Server message^7\n%s", *s ? s : "Wrong or missing server password.\n" );
++		}
+ 		else
+ 			Q_snprintf( formatted_msg, sizeof( formatted_msg ), "^3Server message^7\n%s", args + 1 );
+ 	}
+@@ -3358,7 +3427,18 @@ static void CL_ReadPackets( void )
  		if( host.realtime - cls.netchan.last_received > cl_timeout.value )
  		{
  			Con_Printf( "\nServer connection timed out.\n" );
@@ -172,7 +185,7 @@ index aafe2567..fdce1a8f 100644
  			return;
  		}
  	}
-@@ -3547,7 +3623,7 @@ void CL_ProcessFile( qboolean successfully_received, const char *filename )
+@@ -3547,7 +3627,7 @@ void CL_ProcessFile( qboolean successfully_received, const char *filename )
  
  		if( cl.resourcesneeded.pNext == &cl.resourcesneeded )
  		{
@@ -181,7 +194,7 @@ index aafe2567..fdce1a8f 100644
  			sizebuf_t msg;
  
  			MSG_Init( &msg, "Resource Registration", msg_buf, sizeof( msg_buf ));
-@@ -3935,6 +4011,9 @@ static void CL_InitLocal( void )
+@@ -3935,6 +4015,9 @@ static void CL_InitLocal( void )
  	cl.resourcesonhand.pNext = cl.resourcesonhand.pPrev = &cl.resourcesonhand;
  
  	Cvar_RegisterVariable( &cl_ticket_generator );
@@ -204,6 +217,83 @@ index fa40bf1a..79fcb705 100644
  #endif
  #define NET_TIMINGS_MASK		(NET_TIMINGS - 1)
  #define LATENCY_AVG_FRAC		0.5f
+diff --git a/engine/client/cl_remap.c b/engine/client/cl_remap.c
+index 4df78a4b..13455817 100644
+--- a/engine/client/cl_remap.c
++++ b/engine/client/cl_remap.c
+@@ -452,6 +452,26 @@ void CL_ClearAllRemaps( void )
+ 	clgame.remap_info = NULL;
+ }
+ 
++#if XASH_LOW_MEMORY >= 3
++/*
++====================
++CL_FreeModelRemaps
++
++Release the remap infos of a model that is about to lose its textures
++====================
++*/
++void CL_FreeModelRemaps( const model_t *model )
++{
++	for( int i = 0; clgame.remap_info && i < clgame.maxRemapInfos; i++ )
++	{
++		if( !clgame.remap_info[i] || clgame.remap_info[i]->model != model )
++			continue;
++		CL_FreeRemapInfo( clgame.remap_info[i] );
++		clgame.remap_info[i] = NULL;
++	}
++}
++#endif
++
+ /*
+ =============
+ CL_EntitySetRemapColors
+diff --git a/engine/client/cl_sprite.c b/engine/client/cl_sprite.c
+index 29185659..62ae9141 100644
+--- a/engine/client/cl_sprite.c
++++ b/engine/client/cl_sprite.c
+@@ -38,7 +38,11 @@ mspriteframe_t *R_GetSpriteFrame( const model_t *pModel, int frame, float yaw )
+ 	if( !pModel )
+ 		return NULL;
+ 
++#if XASH_LOW_MEMORY >= 3
++	psprite = Mod_CacheData( (model_t *)pModel, true );
++#else
+ 	psprite = pModel->cache.data;
++#endif
+ 
+ 	if( frame < 0 )
+ 	{
+@@ -93,6 +97,15 @@ void R_GetSpriteParms( int *frameWidth, int *frameHeight, int *numFrames, int cu
+ 	if( !pSprite || pSprite->type != mod_sprite )
+ 		return;
+ 
++#if XASH_LOW_MEMORY >= 3
++	if(( !frameWidth && !frameHeight ) || Mod_CacheSpriteSize( pSprite, currentFrame, frameWidth, frameHeight ))
++	{
++		if( numFrames )
++			*numFrames = pSprite->numframes;
++		return;
++	}
++#endif
++
+ 	pFrame = R_GetSpriteFrame( pSprite, currentFrame, 0.0f );
+ 
+ 	if( frameWidth )
+@@ -105,8 +118,12 @@ void R_GetSpriteParms( int *frameWidth, int *frameHeight, int *numFrames, int cu
+ 
+ int R_GetSpriteTexture( const model_t *m_pSpriteModel, int frame )
+ {
+-	if( !m_pSpriteModel || m_pSpriteModel->type != mod_sprite || !m_pSpriteModel->cache.data )
++	if( !m_pSpriteModel || m_pSpriteModel->type != mod_sprite )
++		return 0;
++#if XASH_LOW_MEMORY < 3
++	if( !m_pSpriteModel->cache.data )
+ 		return 0;
++#endif
+ 
+ 	return R_GetSpriteFrame( m_pSpriteModel, frame, 0.0f )->gl_texturenum;
+ }
 diff --git a/engine/client/cl_steam.c b/engine/client/cl_steam.c
 index 814d195a..1f889973 100644
 --- a/engine/client/cl_steam.c
@@ -233,6 +323,72 @@ index 814d195a..1f889973 100644
  	if( broker.idle_cycle_timeout < Platform_DoubleTime( ))
  	{
  		if( SteamBroker_UpdateBrokerAddress( ))
+diff --git a/engine/client/client.h b/engine/client/client.h
+index 1df2cf33..2b7781b1 100644
+--- a/engine/client/client.h
++++ b/engine/client/client.h
+@@ -1099,6 +1099,9 @@ static inline qboolean CL_IsPlayerIndex( int idx )
+ remap_info_t *CL_GetRemapInfoForEntity( cl_entity_t *e );
+ qboolean CL_EntitySetRemapColors( cl_entity_t *e, model_t *mod, int top, int bottom );
+ void CL_ClearAllRemaps( void );
++#if XASH_LOW_MEMORY >= 3
++void CL_FreeModelRemaps( const model_t *model );
++#endif
+ 
+ //
+ // cl_render.c
+diff --git a/engine/client/dll_int/cl_game.c b/engine/client/dll_int/cl_game.c
+index b62dec37..b0d10b43 100644
+--- a/engine/client/dll_int/cl_game.c
++++ b/engine/client/dll_int/cl_game.c
+@@ -1224,6 +1224,14 @@ static qboolean CL_LoadHudSprite( const char *szSpriteName, model_t *m_pSprite,
+ 		}
+ 	}
+ 
++#if XASH_LOW_MEMORY >= 3
++	if( Mod_CacheRegister( m_pSprite, szSpriteName, NULL ))
++	{
++		m_pSprite->needload = NL_PRESENT;
++		return true;
++	}
++#endif
++
+ 	fs_offset_t size;
+ 	byte *buf = FS_LoadFile( szSpriteName, &size, false );
+ 	if( buf == NULL )
+@@ -3926,6 +3934,10 @@ static model_t *pfnStudio_Mod_ForName( const char *name, int crash )
+ 
+ static void *pfnStudio_Mod_Extradata( model_t *mod )
+ {
++#if XASH_LOW_MEMORY >= 3
++	if( mod && mod->type == mod_studio )
++		return Mod_CacheData( mod, true );
++#endif
+ 	return Mod_StudioExtradata( mod );
+ }
+ 
+diff --git a/engine/client/dll_int/ref_common.c b/engine/client/dll_int/ref_common.c
+index 9cc5cf05..6ad24594 100644
+--- a/engine/client/dll_int/ref_common.c
++++ b/engine/client/dll_int/ref_common.c
+@@ -226,9 +226,17 @@ static void *pfnMod_Extradata( int type, model_t *m )
+ 	if( type == mod_alias || type == mod_studio )
+ 	{
+ 		if( m && m->type == type )
++#if XASH_LOW_MEMORY >= 3
++			return Mod_CacheData( m, true );
++#else
+ 			return m->cache.data;
++#endif
+ 		return NULL;
+ 	}
++#if XASH_LOW_MEMORY >= 3
++	else if( type == mod_sprite )
++		return m && m->type == mod_sprite ? Mod_CacheData( m, true ) : NULL;
++#endif
+ 	else if( type != mod_sprite && type != mod_brush )
+ 		Host_Error( "%s: unknown type %d\n", __func__, type );
+ 
 diff --git a/engine/client/input/in_keys.c b/engine/client/input/in_keys.c
 index 82f733b2..c774d491 100644
 --- a/engine/client/input/in_keys.c
@@ -362,8 +518,90 @@ index f5e048e5..ad4fadd3 100644
  	char *begin = 0;
  	int res;
  
+diff --git a/engine/common/mod_bmodel.c b/engine/common/mod_bmodel.c
+index bf759907..f4a97ff7 100644
+--- a/engine/common/mod_bmodel.c
++++ b/engine/common/mod_bmodel.c
+@@ -661,6 +661,20 @@ static int Mod_LoadTextureFromWadList( wadentry_t *list, int count, const char *
+ 	return -1;
+ }
+ 
++#if XASH_LOW_MEMORY >= 3
++rgbdata_t *Mod_ReadWadTexture( const char *path )
++{
++	wadentry_t wad = { 0 };
++	string name;
++	rgbdata_t *pic = NULL;
++
++	COM_ExtractFilePath( path, wad.name );
++	COM_FileBase( path, name, sizeof( name ));
++	Mod_LoadTextureFromWadList( &wad, 1, name, &pic, NULL, 0 );
++	return pic;
++}
++#endif
++
+ static fs_offset_t Mod_CalculateMipTexSize( const mip_t *mt, qboolean palette )
+ {
+ 	if( !mt )
+@@ -2868,6 +2882,27 @@ static void Mod_LoadTextureData( model_t *mod, dbspmodel_t *bmod, int textureInd
+ #endif // !XASH_DEDICATED
+ 	}
+ 
++#if XASH_LOW_MEMORY >= 3
++	// the renderer asks for the pixels when it needs them
++	if( bmod->isworld && !txFlags && !texture->gl_texturenum && !Host_IsDedicated( ))
++	{
++		const int wad = mipTex.offsets[0] > 0 && !r_wadtextures.value ? -1 :
++			Mod_LoadTextureFromWadList( world.wadlist, world.wadcount, mipTex.name, NULL, texpath, sizeof( texpath ));
++
++		if( wad >= 0 )
++		{
++			world.wadlist[wad].usage++;
++			texture->gl_texturenum = Mod_CacheTexture( texpath, mipTex.width, mipTex.height, 0, 0 );
++		}
++		else if( mipTex.offsets[0] > 0 )
++		{
++			Q_snprintf( texpath, sizeof( texpath ), "#%s:%s.mip", loadstat.name, mipTex.name );
++			texture->gl_texturenum = Mod_CacheTexture( texpath, mipTex.width, mipTex.height,
++				mipRaw - (const byte *)bmod->textures, Mod_CalculateMipTexSize( &mipTex, usesCustomPalette ));
++		}
++	}
++#endif
++
+ 	// Try WAD texture (force while r_wadtextures is 1)
+ 	if( !texture->gl_texturenum && (( r_wadtextures.value && world.wadcount > 0 ) || mipTex.offsets[0] <= 0 ))
+ 	{
+diff --git a/engine/common/mod_local.h b/engine/common/mod_local.h
+index 06952ef4..2b5616a0 100644
+--- a/engine/common/mod_local.h
++++ b/engine/common/mod_local.h
+@@ -161,6 +161,24 @@ void Mod_NeedCRC( const char *name, qboolean needCRC );
+ void Mod_FreeUnused( void );
+ void Mod_LoadDetailTextures( model_t *mod );
+ 
++#if XASH_LOW_MEMORY >= 3
++//
++// studio models and sprites are read when they are first used (implemented by the platform)
++//
++model_t *Mod_CacheModels( int *count );
++qboolean Mod_CacheRegister( model_t *mod, const char *name, uint32_t *crc ); // false: load it whole
++void *Mod_CacheData( model_t *mod, qboolean skins );
++void *Mod_CacheSequence( struct cache_user_s *user ); // NULL: not an animation of a cached model
++const void *Mod_CacheMainSequence( model_t *mod, int index ); // NULL: in another file
++void Mod_CacheDropSequence( model_t *mod, int index );
++qboolean Mod_CacheSpriteSize( const model_t *mod, int frame, int *width, int *height );
++int Mod_CacheTexture( const char *name, int width, int height, uint32_t offset, uint32_t size ); // from the world's texture lump, size 0: from a wad
++rgbdata_t *Mod_ReadWadTexture( const char *path ); // mod_bmodel.c
++void Mod_CacheForget( model_t *mod );
++void Mod_CacheEmpty( void );
++void Mod_StudioFindBounds( model_t *mod ); // mod_studio.c
++#endif // XASH_LOW_MEMORY >= 3
++
+ //
+ // mod_alias.c
+ //
 diff --git a/engine/common/mod_studio.c b/engine/common/mod_studio.c
-index dbd1d60b..755ef6ba 100644
+index dbd1d60b..f6fd4c77 100644
 --- a/engine/common/mod_studio.c
 +++ b/engine/common/mod_studio.c
 @@ -48,6 +48,9 @@ typedef struct mstudiocache_s
@@ -376,11 +614,289 @@ index dbd1d60b..755ef6ba 100644
  #endif
  #define STUDIO_CACHEMASK   (STUDIO_CACHESIZE - 1)
  
+@@ -250,7 +253,11 @@ Mod_StudioExtradata
+ void *GAME_EXPORT Mod_StudioExtradata( model_t *mod )
+ {
+ 	if( mod && mod->type == mod_studio )
++#if XASH_LOW_MEMORY >= 3
++		return Mod_CacheData( mod, false );
++#else
+ 		return mod->cache.data;
++#endif
+ 	return NULL;
+ }
+ 
+@@ -626,6 +633,15 @@ void *R_StudioGetAnim( studiohdr_t *m_pStudioHeader, model_t *m_pSubModel, mstud
+ 		return ((byte *)m_pStudioHeader + pseqdesc->animindex);
+ 	}
+ 
++#if XASH_LOW_MEMORY >= 3
++	if( pseqdesc->seqgroup > 0 && m_pSubModel->submodels )
++	{
++		void *sequence = Mod_CacheSequence( (cache_user_t *)m_pSubModel->submodels + pseqdesc->seqgroup );
++		if( sequence )
++			return (byte *)sequence + pseqdesc->animindex;
++	}
++#endif
++
+ 	if( pseqdesc->seqgroup < 0 || pseqdesc->seqgroup >= MAXSTUDIOGROUPS )
+ 	{
+ 		Con_Reportf( S_ERROR "%s: %s has invalid sequence group %i\n", __func__, m_pSubModel->name, pseqdesc->seqgroup );
+@@ -907,7 +923,8 @@ static void Mod_StudioAccumulateBoneVerts( vec3_t mins, vec3_t maxs, int *numver
+ StudioComputeBounds
+ ====================
+ */
+-static void Mod_StudioComputeBounds( void *buffer, vec3_t mins, vec3_t maxs, qboolean ignore_sequences )
++// cached: the model when its animations aren't in the buffer
++static void Mod_StudioComputeBounds( void *buffer, vec3_t mins, vec3_t maxs, qboolean ignore_sequences, model_t *cached )
+ {
+ 	int		i, j, k, numseq;
+ 	studiohdr_t	*pstudiohdr;
+@@ -953,10 +970,18 @@ static void Mod_StudioComputeBounds( void *buffer, vec3_t mins, vec3_t maxs, qbo
+ 	{
+ 		pseqdesc = (mstudioseqdesc_t *)((byte *)pstudiohdr + pstudiohdr->seqindex) + i;
+ 
++#if XASH_LOW_MEMORY >= 3
++		if( cached )
++		{
++			if( !( panim = (mstudioanim_t *)Mod_CacheMainSequence( cached, i )))
++				continue;
++		}
++		else
++#endif
+ 		if( pseqdesc->seqgroup != 0 || !Mod_StudioAnimFits( pstudiohdr, pseqdesc, Q_max( pstudiohdr->length, 0 )))
+ 			continue;
+-
+-		panim = (mstudioanim_t *)((byte *)pstudiohdr + pseqdesc->animindex);
++		else
++			panim = (mstudioanim_t *)((byte *)pstudiohdr + pseqdesc->animindex);
+ 
+ 		for( j = 0; j < pstudiohdr->numbones; j++ )
+ 		{
+@@ -968,6 +993,10 @@ static void Mod_StudioComputeBounds( void *buffer, vec3_t mins, vec3_t maxs, qbo
+ 		}
+ 
+ 		Mod_StudioAccumulateBoneVerts( bone_mins, bone_maxs, &vert_count, vert_mins, vert_maxs, &bone_count );
++#if XASH_LOW_MEMORY >= 3
++		if( cached )
++			Mod_CacheDropSequence( cached, i );
++#endif
+ 	}
+ 
+ 	VectorCopy( bone_mins, mins );
+@@ -987,6 +1016,17 @@ qboolean Mod_GetStudioBounds( const char *name, vec3_t mins, vec3_t maxs )
+ 	if( !Q_strstr( name, "models" ) || !Q_strstr( name, ".mdl" ))
+ 		return false;
+ 
++#if XASH_LOW_MEMORY >= 3
++	model_t *mod = Mod_ForName( name, false, false );
++	if( mod && mod->type == mod_studio )
++	{
++		VectorClear( mins );
++		VectorClear( maxs );
++		Mod_StudioComputeBounds( Mod_CacheData( mod, false ), mins, maxs, false, mod );
++		return true;
++	}
++#endif
++
+ 	f = FS_LoadFile( name, NULL, false );
+ 	if( !f ) return false;
+ 
+@@ -994,7 +1034,7 @@ qboolean Mod_GetStudioBounds( const char *name, vec3_t mins, vec3_t maxs )
+ 	{
+ 		VectorClear( mins );
+ 		VectorClear( maxs );
+-		Mod_StudioComputeBounds( f, mins, maxs, false );
++		Mod_StudioComputeBounds( f, mins, maxs, false, NULL );
+ 		result = true;
+ 	}
+ 	Mem_Free( f );
+@@ -1343,7 +1383,7 @@ void Mod_LoadStudioModel( model_t *mod, void *buffer, size_t buffersize, qboolea
+ 	else
+ 	{
+ 		// well compute bounds from vertices and round to nearest even values
+-		Mod_StudioComputeBounds( phdr, mod->mins, mod->maxs, true );
++		Mod_StudioComputeBounds( phdr, mod->mins, mod->maxs, true, NULL );
+ 		RoundUpHullSize( mod->mins, mod->maxs );
+ 	}
+ 
+@@ -1354,6 +1394,15 @@ void Mod_LoadStudioModel( model_t *mod, void *buffer, size_t buffersize, qboolea
+ 	if( loaded ) *loaded = true;
+ }
+ 
++#if XASH_LOW_MEMORY >= 3
++void Mod_StudioFindBounds( model_t *mod )
++{
++	Mod_StudioComputeBounds( Mod_CacheData( mod, false ), mod->mins, mod->maxs, true, mod );
++	RoundUpHullSize( mod->mins, mod->maxs );
++	mod->radius = RadiusFromBounds( mod->mins, mod->maxs );
++}
++#endif
++
+ static sv_blending_interface_t gBlendAPI =
+ {
+ 	SV_BLENDING_INTERFACE_VERSION,
+diff --git a/engine/common/model.c b/engine/common/model.c
+index b2224880..fa32bca2 100644
+--- a/engine/common/model.c
++++ b/engine/common/model.c
+@@ -144,6 +144,9 @@ void Mod_FreeModel( model_t *mod )
+ 	if( !mod || mod->needload == NL_UNREFERENCED )
+ 		return;
+ 
++#if XASH_LOW_MEMORY >= 3
++	Mod_CacheForget( mod );
++#endif
+ 	if( mod->type != mod_brush || mod->name[0] != '*' )
+ 	{
+ 		Mod_FreeUserData( mod );
+@@ -214,6 +217,9 @@ Mod_ClearUserData
+ */
+ void Mod_ClearUserData( void )
+ {
++#if XASH_LOW_MEMORY >= 3
++	Mod_CacheEmpty();
++#endif
+ 	for( int i = 0; i < mod_numknown; i++ )
+ 		Mod_FreeUserData( &mod_known[i] );
+ }
+@@ -289,6 +295,28 @@ model_t *Mod_FindName( const char *filename, qboolean trackCRC )
+ 	return mod;
+ }
+ 
++#if XASH_LOW_MEMORY >= 3
++model_t *Mod_CacheModels( int *count )
++{
++	*count = mod_numknown;
++	return mod_known;
++}
++#endif
++
++static void Mod_CheckCRC( model_info_t *p, uint32_t currentCRC, const char *name )
++{
++	if( FBitSet( p->flags, FCRC_CHECKSUM_DONE ))
++	{
++		if( currentCRC != p->initialCRC )
++			Host_Error( "%s has a bad checksum\n", name );
++	}
++	else
++	{
++		SetBits( p->flags, FCRC_CHECKSUM_DONE );
++		p->initialCRC = currentCRC;
++	}
++}
++
+ /*
+ ==================
+ Mod_LoadModel
+@@ -325,6 +353,20 @@ static model_t *Mod_LoadModel( model_t *mod, qboolean crash )
+ 	Q_strncpy( tempname, mod->name, sizeof( tempname ));
+ 	COM_FixSlashes( tempname );
+ 
++	model_info_t *p = &mod_crcinfo[mod - mod_known];
++
++#if XASH_LOW_MEMORY >= 3
++	const qboolean checksum = FBitSet( p->flags, FCRC_SHOULD_CHECKSUM ) != 0;
++	uint32_t headerCRC;
++
++	if( !world.loading && Mod_CacheRegister( mod, tempname, checksum ? &headerCRC : NULL ))
++	{
++		mod->needload = NL_PRESENT;
++		if( checksum ) Mod_CheckCRC( p, headerCRC, tempname );
++		return mod;
++	}
++#endif
++
+ 	byte *buf = FS_LoadFile( tempname, &length, false );
+ 
+ 	if( !buf || length < sizeof( uint ))
+@@ -405,7 +447,6 @@ static model_t *Mod_LoadModel( model_t *mod, qboolean crash )
+ 		return NULL;
+ 	}
+ 
+-	model_info_t *p = &mod_crcinfo[mod - mod_known];
+ 	mod->needload = NL_PRESENT;
+ 
+ 	if( FBitSet( p->flags, FCRC_SHOULD_CHECKSUM ))
+@@ -414,18 +455,7 @@ static model_t *Mod_LoadModel( model_t *mod, qboolean crash )
+ 
+ 		CRC32_Init( &currentCRC );
+ 		CRC32_ProcessBuffer( &currentCRC, buf, length );
+-		currentCRC = CRC32_Final( currentCRC );
+-
+-		if( FBitSet( p->flags, FCRC_CHECKSUM_DONE ))
+-		{
+-			if( currentCRC != p->initialCRC )
+-				Host_Error( "%s has a bad checksum\n", tempname );
+-		}
+-		else
+-		{
+-			SetBits( p->flags, FCRC_CHECKSUM_DONE );
+-			p->initialCRC = currentCRC;
+-		}
++		Mod_CheckCRC( p, CRC32_Final( currentCRC ), tempname );
+ 	}
+ 	Mem_Free( buf );
+ 
+@@ -457,6 +487,9 @@ free studio cache on change level
+ */
+ static void Mod_PurgeStudioCache( void )
+ {
++#if XASH_LOW_MEMORY >= 3
++	Mod_CacheEmpty();
++#endif
+ 	// refresh hull data
+ 	SetBits( r_showhull.flags, FCVAR_CHANGED );
+ #if !XASH_DEDICATED
+@@ -570,6 +603,12 @@ Mod_CacheCheck
+ */
+ void *GAME_EXPORT Mod_CacheCheck( cache_user_t *c )
+ {
++#if XASH_LOW_MEMORY >= 3
++	// loaded here already, so that game modules never ask for a sequence group file
++	void *sequence = Mod_CacheSequence( c );
++	if( sequence )
++		return sequence;
++#endif
+ 	if( !c->data )
+ 		return NULL;
+ 
 diff --git a/engine/common/net_chan.c b/engine/common/net_chan.c
-index 68809185..af231016 100644
+index 68809185..7381eae4 100644
 --- a/engine/common/net_chan.c
 +++ b/engine/common/net_chan.c
-@@ -654,7 +654,7 @@ static void Netchan_CreateFragments_( netchan_t *chan, sizebuf_t *msg )
+@@ -28,7 +28,30 @@ GNU General Public License for more details.
+ 
+ #define UDP_HEADER_SIZE		28
+ 
++// hundreds of KB per block: level 9 takes 8 MB to pack a message that never exceeds 64 KB
++#if XASH_LOW_MEMORY
++#define NET_BZ2_LEVEL 1
++#else
++#define NET_BZ2_LEVEL 9
++#endif
++
+ #define MAX_NETCHAN_DECOMPRESSED_SIZE	( 64 * 1024 * 1024 )
++
++/*
++====================
++Netchan_FitBZ2Block
++
++bzip2 allocates for the block size in the stream header, which GoldSrc servers always set to 900 KB.
++Reduce it to what the message can hold: a block grows by a quarter at most when its runs are encoded.
++====================
++*/
++static void Netchan_FitBZ2Block( byte *data, size_t size, size_t uncompressed_size )
++{
++	const size_t blocks = uncompressed_size * 5 / 4 / 100000 + 1;
++
++	if( size >= 4 && !memcmp( data, "BZh", 3 ) && data[3] <= '9' && blocks < 9 && data[3] > '0' + blocks )
++		data[3] = '0' + blocks;
++}
+ #define MAX_NETCHAN_FRAGBUFS_PER_STREAM	8192
+ 
+ #define FLOW_AVG			( 2.0f / 3.0f )	// how fast to converge flow estimates
+@@ -654,10 +677,10 @@ static void Netchan_CreateFragments_( netchan_t *chan, sizebuf_t *msg )
  	if( chan->use_bz2 && memcmp( MSG_GetData( msg ), "BZ2", 4 ))
  	{
  #if !XASH_DEDICATED
@@ -388,17 +904,41 @@ index 68809185..af231016 100644
 +		BIG_LOCAL byte pbOut[0x10000];
  		uint uSourceSize = MSG_GetNumBytesWritten( msg );
  		uint uCompressedSize = MSG_GetNumBytesWritten( msg ) - 4;
- 		if( BZ2_bzBuffToBuffCompress( pbOut, &uCompressedSize, MSG_GetData( msg ), uSourceSize, 9, 0, 30 ) == BZ_OK )
-@@ -1156,7 +1156,7 @@ qboolean Netchan_CopyNormalFragments( netchan_t *chan, sizebuf_t *msg, size_t *l
+-		if( BZ2_bzBuffToBuffCompress( pbOut, &uCompressedSize, MSG_GetData( msg ), uSourceSize, 9, 0, 30 ) == BZ_OK )
++		if( BZ2_bzBuffToBuffCompress( pbOut, &uCompressedSize, MSG_GetData( msg ), uSourceSize, NET_BZ2_LEVEL, 0, 30 ) == BZ_OK )
+ 		{
+ 			if( uCompressedSize < uSourceSize )
+ 			{
+@@ -831,7 +854,7 @@ void Netchan_CreateFileFragmentsFromBuffer( netchan_t *chan, const char *filenam
+ #if !XASH_DEDICATED
+ 		uint uCompressedSize = size + 600;
+ 		byte *pbOut = Mem_Malloc( net_mempool, uCompressedSize );
+-		if( BZ2_bzBuffToBuffCompress( pbOut, &uCompressedSize, pbuf, size, 9, 0, 30 ) == BZ_OK && uCompressedSize < size )
++		if( BZ2_bzBuffToBuffCompress( pbOut, &uCompressedSize, pbuf, size, NET_BZ2_LEVEL, 0, 30 ) == BZ_OK && uCompressedSize < size )
+ 		{
+ 			Con_DPrintf( "Compressing filebuffer (%s -> %s)\n", Q_memprint( size ), Q_memprint( uCompressedSize ));
+ 			memcpy( pbuf, pbOut, uCompressedSize );
+@@ -983,7 +1006,7 @@ int Netchan_CreateFileFragments( netchan_t *chan, const char *filename )
+ #if !XASH_DEDICATED
+ 			compressed = Mem_Malloc( net_mempool, filesize + 600 );
+ 			uCompressedSize = filesize + 600;
+-			if( BZ2_bzBuffToBuffCompress( compressed, &uCompressedSize, uncompressed, filesize, 9, 0, 30 ) == BZ_OK && uCompressedSize < filesize )
++			if( BZ2_bzBuffToBuffCompress( compressed, &uCompressedSize, uncompressed, filesize, NET_BZ2_LEVEL, 0, 30 ) == BZ_OK && uCompressedSize < filesize )
+ 			{
+ 				Con_DPrintf( "compressed file %s (%s -> %s)\n", filename, Q_memprint( filesize ), Q_memprint( uCompressedSize ));
+ 				FS_WriteFile( compressedfilename, compressed, uCompressedSize );
+@@ -1156,8 +1179,9 @@ qboolean Netchan_CopyNormalFragments( netchan_t *chan, sizebuf_t *msg, size_t *l
  	if( chan->use_bz2 && size >= 4 && !memcmp( MSG_GetData( msg ), "BZ2", 4 ))
  	{
  #if !XASH_DEDICATED
 -		byte buf[0x10000];
 +		BIG_LOCAL byte buf[0x10000];
  		uint uDecompressedLen = Q_min( sizeof( buf ), MSG_GetMaxBytes( msg ));
++		Netchan_FitBZ2Block( MSG_GetData( msg ) + 4, size - 4, uDecompressedLen );
  		int bz2_err = BZ2_bzBuffToBuffDecompress( buf, &uDecompressedLen, MSG_GetData( msg ) + 4, size - 4, 1, 0 );
  
-@@ -1174,7 +1174,7 @@ qboolean Netchan_CopyNormalFragments( netchan_t *chan, sizebuf_t *msg, size_t *l
+ 		if( bz2_err != BZ_OK )
+@@ -1174,7 +1198,7 @@ qboolean Netchan_CopyNormalFragments( netchan_t *chan, sizebuf_t *msg, size_t *l
  	}
  	else if( chan->use_lzss && LZSS_IsCompressed( MSG_GetData( msg ), size ))
  	{
@@ -407,7 +947,15 @@ index 68809185..af231016 100644
  		uint uDecompressedLen = LZSS_GetActualSize( MSG_GetData( msg ), size );
  
  		if( uDecompressedLen == 0 || uDecompressedLen > sizeof( buf ))
-@@ -1516,7 +1516,7 @@ A 0 length will still generate a packet and deal with the reliable messages.
+@@ -1323,6 +1347,7 @@ qboolean Netchan_CopyFileFragments( netchan_t *chan, sizebuf_t *msg )
+ 		byte *uncompressedBuffer = Mem_Calloc( net_mempool, uncompressedSize );
+ 
+ 		Con_DPrintf( "Decompressing file %s (%d -> %d bytes)\n", filename, nsize, uncompressedSize );
++		Netchan_FitBZ2Block( buffer, nsize, uncompressedSize );
+ 		if( BZ2_bzBuffToBuffDecompress( uncompressedBuffer, &uncompressedSize, buffer, nsize, 1, 0 ) != BZ_OK )
+ 		{
+ 			Con_DPrintf( S_ERROR "BZ2 decompression failed for %s\n", filename );
+@@ -1516,7 +1541,7 @@ A 0 length will still generate a packet and deal with the reliable messages.
  */
  void Netchan_TransmitBits( netchan_t *chan, int length, const byte *data )
  {
@@ -416,7 +964,7 @@ index 68809185..af231016 100644
  	qboolean	send_reliable_fragment;
  	qboolean	send_reliable;
  	sizebuf_t	send;
-@@ -1651,7 +1651,7 @@ void Netchan_TransmitBits( netchan_t *chan, int length, const byte *data )
+@@ -1651,7 +1676,7 @@ void Netchan_TransmitBits( netchan_t *chan, int length, const byte *data )
  				// if it's not in-memory, then we'll need to copy it in frame the file handle.
  				if( pbuf->isfile && !pbuf->isbuffer )
  				{
@@ -425,7 +973,7 @@ index 68809185..af231016 100644
  					file_t	*file;
  
  					if( pbuf->iscompressed )
-@@ -2007,7 +2007,7 @@ qboolean Netchan_Process( netchan_t *chan, sizebuf_t *msg )
+@@ -2007,7 +2032,7 @@ qboolean Netchan_Process( netchan_t *chan, sizebuf_t *msg )
  
  				if( pbuf )
  				{
@@ -652,3 +1200,56 @@ index 6ae0912f..b02a1b06 100644
  	sv_client_t	*cl = svs.clients;
  	char		name[MAX_QPATH];
  	int		i;
+diff --git a/ref/soft/r_sprite.c b/ref/soft/r_sprite.c
+index 3d0f609d..ef54285a 100644
+--- a/ref/soft/r_sprite.c
++++ b/ref/soft/r_sprite.c
+@@ -33,8 +33,10 @@ static qboolean R_CullSpriteModel( cl_entity_t *e, vec3_t origin )
+ 	vec3_t sprite_mins, sprite_maxs;
+ 	float  scale = 1.0f;
+ 
++#if XASH_LOW_MEMORY < 3 // otherwise the engine reads it when it's drawn
+ 	if( !e->model->cache.data )
+ 		return true;
++#endif
+ 
+ 	if( e->curstate.scale > 0.0f )
+ 		scale = e->curstate.scale;
+@@ -162,7 +164,9 @@ void R_DrawSpriteModel( cl_entity_t *e )
+ 	vec3_t         origin, color;
+ 
+ 	model_t   *model = e->model;
++#if XASH_LOW_MEMORY < 3
+ 	msprite_t *psprite = (msprite_t *)model->cache.data;
++#endif
+ 	VectorCopy( e->origin, origin ); // set render origin
+ 
+ 	// do movewith
+@@ -214,6 +218,9 @@ void R_DrawSpriteModel( cl_entity_t *e )
+ 
+ 	frame = gEngfuncs.R_GetSpriteFrame( model, e->curstate.frame, e->angles[YAW] );
+ 
++#if XASH_LOW_MEMORY >= 3
++	const msprite_t *psprite = gEngfuncs.Mod_Extradata( mod_sprite, model );
++#endif
+ 	int type = psprite->type;
+ 
+ 	// automatically roll parallel sprites if requested
+diff --git a/ref/soft/r_triapi.c b/ref/soft/r_triapi.c
+index 4de815aa..bf28b7c3 100644
+--- a/ref/soft/r_triapi.c
++++ b/ref/soft/r_triapi.c
+@@ -363,8 +363,12 @@ int TriSpriteTexture( model_t *pSpriteModel, int frame )
+ {
+ 	int gl_texturenum;
+ 
+-	if( !pSpriteModel || pSpriteModel->type != mod_sprite || !pSpriteModel->cache.data )
++	if( !pSpriteModel || pSpriteModel->type != mod_sprite )
+ 		return 0;
++#if XASH_LOW_MEMORY < 3
++	if( !pSpriteModel->cache.data )
++		return 0;
++#endif
+ 
+ 	if(( gl_texturenum = gEngfuncs.R_GetSpriteFrame( pSpriteModel, frame, 0.0f )->gl_texturenum ) == 0 )
+ 		return 0;

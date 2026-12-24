@@ -131,36 +131,58 @@ void xash_mark_game_thread(void)
 }
 
 // Frees optional memory for a failed allocation: first the file cache buffers,
-// then idle sounds. Only the game thread mixes and owns the sound cache.
+// then models and sounds nobody uses, then models that were just used. Only the
+// game thread mixes and owns the sound and model caches. False: nothing left here.
+enum { FILE_CACHE, IDLE_MODELS, IDLE_SOUNDS, ANY_MODEL, RECLAIM_STEPS };
 static bool reclaim_for(size_t size, int step)
 {
     if (xTaskGetCurrentTaskHandle() != game_thread) return false;
-    if (step == 0) {
+    if (step == FILE_CACHE) {
         const size_t released = xash_path_release_memory();
-        if (released) ESP_LOGW("xash_memory", "Allocation of %zu bytes failed, released %zu bytes of file cache",
+        if (released) ESP_LOGW("xash_memory", "No room for %zu bytes, released %zu bytes of file cache",
                                size, released);
         return released != 0;
     }
-    if (!xash_trim_pcm_cache) return false;
-    ESP_LOGW("xash_memory", "Allocation of %zu bytes failed, evicting idle sounds", size);
-    xash_trim_pcm_cache(size + 64 * 1024);
-    return true;
+    if (step == IDLE_SOUNDS) {
+        if (!xash_trim_pcm_cache) return false;
+        ESP_LOGW("xash_memory", "No room for %zu bytes, evicting idle sounds", size);
+        xash_trim_pcm_cache(size + 64 * 1024);
+        return true;
+    }
+#ifdef LAKESHARK_XASH_LCD7B
+    return xash_model_cache_drop(step == IDLE_MODELS);
+#else
+    return false;
+#endif
 }
 
 void *xash_engine_malloc(size_t size)
 {
     void *memory = malloc(size);
-    for (int step = 0; !memory && size && step < 2; ++step)
-        if (reclaim_for(size, step)) memory = malloc(size);
+    for (int step = 0; !memory && size && step < RECLAIM_STEPS;) {
+        const bool freed = reclaim_for(size, step);
+        if (freed) memory = malloc(size);
+        if (!freed || step == IDLE_SOUNDS) ++step;
+    }
     return memory;
 }
 
 void *xash_engine_realloc(void *memory, size_t size)
 {
     void *resized = realloc(memory, size);
-    for (int step = 0; !resized && size && step < 2; ++step)
-        if (reclaim_for(size, step)) resized = realloc(memory, size);
+    for (int step = 0; !resized && size && step < RECLAIM_STEPS;) {
+        const bool freed = reclaim_for(size, step);
+        if (freed) resized = realloc(memory, size);
+        if (!freed || step == IDLE_SOUNDS) ++step;
+    }
     return resized;
+}
+
+// For code that sizes a buffer by the largest free block.
+void xash_make_room(size_t size)
+{
+    for (int step = 0; step < RECLAIM_STEPS && heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM) < size;)
+        if (!reclaim_for(size, step) || step == IDLE_SOUNDS) ++step;
 }
 
 double Platform_DoubleTime(void)

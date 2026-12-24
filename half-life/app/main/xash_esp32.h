@@ -38,6 +38,12 @@ esp_err_t xash_apply_audio_volume(unsigned volume);
 void xash_mark_game_thread(void);
 void *xash_engine_malloc(size_t size);
 void *xash_engine_realloc(void *memory, size_t size);
+void xash_make_room(size_t size);  // the same for one PSRAM block, allocating nothing
+
+// Studio models and sprites that are read when they are first used (model_cache_esp32.c).
+bool xash_model_cache_drop(bool idle_only);        // one item, the least recently used; false: none to drop
+void xash_model_cache_keep_free(size_t bytes);     // room for allocations outside the engine
+void xash_model_cache_stats(unsigned *items, unsigned *loads);
 
 #ifdef LAKESHARK_XASH_DIAGNOSTICS
 void lakeshark_native_benchmark(void);

@@ -116,13 +116,14 @@ adapt("${xash}/engine/server/sv_save.c" "${overlay}/sv_save.c"
     "#include \"common.h\"" [=[#include "common.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
-size_t xash_path_release_memory( void );
+void xash_make_room( size_t size );
 #ifdef LAKESHARK_XASH_HAS_AUDIO
 void xash_trim_pcm_cache( size_t required );
 #endif]=])
 adapt("${overlay}/sv_save.c" "${overlay}/sv_save.c"
     "\tpSaveData = Mem_Calloc( host.mempool, sizeof( SAVERESTOREDATA ) + size );"
-    [=[	const size_t largest = heap_caps_get_largest_free_block( MALLOC_CAP_SPIRAM );
+    [=[	if( size > 0 ) xash_make_room( size + sizeof( SAVERESTOREDATA ) + 1024 );
+	const size_t largest = heap_caps_get_largest_free_block( MALLOC_CAP_SPIRAM );
 	if( size <= 0 || tokenCount < 0 || tokenCount > SAVE_HASHSTRINGS ||
 		(size_t)size + sizeof( SAVERESTOREDATA ) + 1024 > largest )
 	{
@@ -138,16 +139,8 @@ static SAVERESTOREDATA *SaveInitWorkspace( void )
 	// Leave room for entity and decal tables and concurrent DMA buffers.
 	const size_t reserve = 128 * 1024;
 	// Big maps (Surface Tension) save within a few hundred KiB of the limit.
-	// Give the workspace the file cache and, if still short, idle sounds.
-	const size_t wanted = 1024 * 1024 + reserve;
-	if( heap_caps_get_largest_free_block( MALLOC_CAP_SPIRAM ) < wanted )
-	{
-		xash_path_release_memory();
-#ifdef LAKESHARK_XASH_HAS_AUDIO
-		if( heap_caps_get_largest_free_block( MALLOC_CAP_SPIRAM ) < wanted )
-			xash_trim_pcm_cache( wanted );
-#endif
-	}
+	// Give the workspace the file cache and, if still short, idle models and sounds.
+	xash_make_room( 1024 * 1024 + reserve );
 	const size_t largest = heap_caps_get_largest_free_block( MALLOC_CAP_SPIRAM );
 	const size_t available = largest > reserve ? largest - reserve : 0;
 	const size_t workspace = Q_min( (size_t)SAVE_HEAPSIZE, available );
@@ -1117,7 +1110,7 @@ set(board_sources "host_main.c" "input_esp32.c" "splash_esp32.c"
 set(board_requires waveshare_p4_touch tk21 e3d)
 # Only the environment reaches the pass in which ESP-IDF collects the requirements.
 if("$ENV{LAKESHARK_XASH_LCD7B}" STREQUAL "ON")
-    set(board_sources "host_lcd7b.c" "input_lcd7b.c" "modules_esp32.c")
+    set(board_sources "host_lcd7b.c" "input_lcd7b.c" "modules_esp32.c" "model_cache_esp32.c")
     set(board_requires waveshare_lcd7b usb_input wifi_link espcoredump esp_partition spi_flash esp_rom)
     # GoldSrc servers send their sign-on data compressed, which the upstream network channel handles.
     configure_file("${xash}/engine/common/net_chan.c" "${overlay}/net_chan.c" COPYONLY)
@@ -1214,7 +1207,8 @@ endif()
 if(LAKESHARK_XASH_LCD7B)
     target_compile_definitions(${COMPONENT_LIB} PRIVATE LAKESHARK_XASH_LCD7B=1
         LAKESHARK_MODULES_ID=0x${LAKESHARK_MODULES_ID})
-    set_source_files_properties(${bzip2_sources} PROPERTIES COMPILE_DEFINITIONS "BZ_NO_STDIO=1")
+    # Unpacking a server's sign-on takes up to 2.3 MB: let that push models out of memory too.
+    set_source_files_properties(${bzip2_sources} PROPERTIES COMPILE_DEFINITIONS "BZ_NO_STDIO=1;malloc=xash_engine_malloc")
 else()
     configure_file("${LAKESHARK_HL_MODULES}/client.so" "${CMAKE_BINARY_DIR}/client_probe.bin" COPYONLY)
     target_add_binary_data(${COMPONENT_LIB} "${CMAKE_BINARY_DIR}/client_probe.bin" BINARY)
