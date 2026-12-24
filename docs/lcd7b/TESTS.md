@@ -67,7 +67,8 @@ clients that are not Valve's. This port does nothing to avoid that.
 
 `tools/sd_card.py` was tested with `tools/test_sd_card.py` and on a 2 GB FAT16 image with 3,528 made-up files (519 MB):
 interrupted and continued, card up to date, refused, too little space; afterwards all files were equal, `fsck.fat` had no
-complaints and a file that was on the card before was still there. It has not run with a real card or the real games yet.
+complaints and a file that was on the card before was still there. On 24 December 2026 it copied Half-Life from Steam
+(4,236 files, 485 MB) to a real 2 GB card in 1 min 43 s. Counter-Strike has not been copied yet.
 
 ## First session on the board
 
