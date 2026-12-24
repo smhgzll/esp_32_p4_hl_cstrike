@@ -2094,6 +2094,7 @@ def main():
     cli.add_argument("--profile", action="store_true", help="Time major renderer passes on the P4")
     cli.add_argument("--hot-iram", action="store_true", help="Place hot raster routines in internal instruction RAM")
     cli.add_argument("--engine-headers", type=Path, help="Headers defining the engine's client layout")
+    cli.add_argument("--low-memory", type=int, default=2, help="XASH_LOW_MEMORY of the engine build")
     cli.add_argument("--paged-edicts", action="store_true", help="Use the host's paged client entity storage")
     args = cli.parse_args()
     if args.paged_edicts and not args.compact:
@@ -2118,7 +2119,7 @@ def main():
         include.insert(1, args.engine_headers.resolve())
     flags = [
         "-march=rv32imafc_zicsr_zifencei", "-mabi=ilp32f", "-msmall-data-limit=0",
-        "-DLAKESHARK_ESP32=1", "-DXASH_LOW_MEMORY=2", "-DREF_DLL=1",
+        "-DLAKESHARK_ESP32=1", f"-DXASH_LOW_MEMORY={args.low_memory}", "-DREF_DLL=1",
         *("-I" + str(path) for path in include),
     ]
     if args.compact:

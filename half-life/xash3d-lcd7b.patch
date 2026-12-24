@@ -1,0 +1,654 @@
+diff --git a/common/xash3d_types.h b/common/xash3d_types.h
+index 9b982640..f842a30a 100644
+--- a/common/xash3d_types.h
++++ b/common/xash3d_types.h
+@@ -75,6 +75,9 @@ typedef int qboolean;
+ #elif XASH_LOW_MEMORY == 2
+ 	#define MAX_QPATH 32 // should be enough for singleplayer
+ 	#define MAX_MODS  4
++#elif XASH_LOW_MEMORY == 3 // small tables, but protocol-sized
++	#define MAX_QPATH 64
++	#define MAX_MODS  16
+ #else // !XASH_LOW_MEMORY
+ 	#define MAX_QPATH 64
+ 	#define MAX_MODS  512
+diff --git a/engine/client/cl_debug.c b/engine/client/cl_debug.c
+index 7ad7ac36..9f3a49c8 100644
+--- a/engine/client/cl_debug.c
++++ b/engine/client/cl_debug.c
+@@ -198,7 +198,7 @@ void CL_ReplayBufferDat_f( void )
+ {
+ 	file_t *f = FS_Open( Cmd_Argv( 1 ), "rb", true );
+ 	sizebuf_t msg;
+-	char buffer[NET_MAX_MESSAGE];
++	BIG_LOCAL char buffer[NET_MAX_MESSAGE];
+ 	int starting_count, current_count, protocol;
+ 	fs_offset_t len;
+ 
+diff --git a/engine/client/cl_main.c b/engine/client/cl_main.c
+index aafe2567..fdce1a8f 100644
+--- a/engine/client/cl_main.c
++++ b/engine/client/cl_main.c
+@@ -97,7 +97,13 @@ static CVAR_DEFINE_AUTO( topcolor, "0", FCVAR_USERINFO|FCVAR_ARCHIVE|FCVAR_FILTE
+ static CVAR_DEFINE_AUTO( bottomcolor, "0", FCVAR_USERINFO|FCVAR_ARCHIVE|FCVAR_FILTERABLE, "player bottom color" );
+ CVAR_DEFINE_AUTO( rate, "25000", FCVAR_USERINFO|FCVAR_ARCHIVE|FCVAR_FILTERABLE, "player network rate" );
+ 
++#if LAKESHARK_XASH_LCD7B
++CVAR_DEFINE_AUTO( cl_ticket_generator, "steam", FCVAR_ARCHIVE|FCVAR_PRIVILEGED, "login to GoldSrc servers: \"steam\" asks the Steam broker for a ticket of your account, \"null\" sends none, for a server with sv_lan 1 on the local network" );
++static CVAR_DEFINE_AUTO( cl_autoretry, "3", FCVAR_ARCHIVE, "reconnection attempts after the connection to a server timed out" );
++static double lan_scan_time = -1000.0;
++#else
+ CVAR_DEFINE_AUTO( cl_ticket_generator, "revemu2013", FCVAR_ARCHIVE|FCVAR_PRIVILEGED, "you wouldn't steal a car" );
++#endif
+ static CVAR_DEFINE_AUTO( cl_advertise_engine_in_name, "1", FCVAR_ARCHIVE|FCVAR_PRIVILEGED, "add [Xash3D] to the nickname when connecting to GoldSrc servers" );
+ static CVAR_DEFINE_AUTO( cl_log_outofband, "0", FCVAR_ARCHIVE, "log out of band messages, can be useful for server admins and for engine debugging" );
+ static CVAR_DEFINE_AUTO( cl_autorecord, "0", 0, "automatically start recording a demo after joining the server" );
+@@ -1256,6 +1262,36 @@ void CL_SendGoldSrcConnectPacket( connprotocol_t proto, netadr_t adr, int challe
+ 	Con_Printf( "Trying to connect with GoldSrc %i protocol\n", gs_proto );
+ }
+ 
++#if LAKESHARK_XASH_LCD7B
++/*
++=================
++CL_SteamLoginAllowed
++
++This build makes no tickets of its own. A server that checks Steam accounts gets
++a ticket of the player's account through the broker or is not joined at all; only
++a server on the player's own network may be tried without one
++=================
++*/
++static qboolean CL_SteamLoginAllowed( netadr_t adr )
++{
++	if( !Q_stricmp( cl_ticket_generator.string, "null" ))
++	{
++		if( NET_IsReservedAdr( adr ))
++			return true;
++		Con_Printf( S_ERROR "cl_ticket_generator \"null\" is only for servers on the local network (sv_lan 1). Set it to \"steam\" and run the Steam broker on a PC.\n" );
++	}
++	else if( !Q_stricmp( cl_ticket_generator.string, "steam" ))
++	{
++		Con_Printf( S_ERROR "This server needs a Steam login: run the Steam broker on a PC with Steam and set cl_steam_broker_addr to its address.\n" );
++		if( NET_IsReservedAdr( adr ))
++			Con_Printf( "Your own server on this network with sv_lan 1 can be joined after cl_ticket_generator null.\n" );
++	}
++	else Con_Printf( S_ERROR "cl_ticket_generator must be \"steam\" or \"null\"\n" );
++
++	return false;
++}
++#endif
++
+ /*
+ =======================
+ CL_SendConnectPacket
+@@ -1313,6 +1349,14 @@ static void CL_SendConnectPacket( connprotocol_t proto, int challenge )
+ 			}
+ 		}
+ 
++#if LAKESHARK_XASH_LCD7B
++		if( proto == PROTO_GOLDSRC_STEAM && !CL_SteamLoginAllowed( adr ))
++		{
++			CL_Disconnect();
++			return;
++		}
++#endif
++
+ 		CL_SendGoldSrcConnectPacket( proto, adr, challenge, NULL, 0 );
+ 	}
+ 	else
+@@ -1882,6 +1926,10 @@ void CL_Crashed( void )
+ 	Host_WriteConfig();	// write config
+ }
+ 
++#if LAKESHARK_XASH_LCD7B
++static qboolean CL_SendGoldSrcQuery( netadr_t to, int type, int challenge );
++#endif
++
+ /*
+ =================
+ CL_LocalServers_f
+@@ -1891,6 +1939,9 @@ static void CL_LocalServers_f( void )
+ {
+ 	Con_Printf( "Scanning for servers on the local network area...\n" );
+ 	NET_Config( true, true ); // allow remote
++#if LAKESHARK_XASH_LCD7B
++	lan_scan_time = host.realtime;
++#endif
+ 
+ 	for( int i = 0; i < 10; i++ )
+ 	{
+@@ -1901,6 +1952,10 @@ static void CL_LocalServers_f( void )
+ 
+ 		NET_NetadrSetType( &adr, NA_BROADCAST );
+ 		Netchan_OutOfBandPrint( NS_CLIENT, adr, A2A_INFO" %i", PROTOCOL_VERSION );
++#if LAKESHARK_XASH_LCD7B
++		// Half-Life and ReHLDS servers only answer the Steam query
++		CL_SendGoldSrcQuery( adr, NETAPI_REQUEST_DETAILS, -1 );
++#endif
+ 
+ 		NET_NetadrSetType( &adr, NA_MULTICAST_IP6 );
+ 		Netchan_OutOfBandPrint( NS_CLIENT, adr, A2A_INFO" %i", PROTOCOL_VERSION );
+@@ -2306,6 +2361,16 @@ static void CL_ServerQueryChallenge( netadr_t from, int challenge )
+ 		CL_SendGoldSrcQuery( from, NETAPI_REQUEST_DETAILS, challenge );
+ 		return;
+ 	}
++
++#if LAKESHARK_XASH_LCD7B
++	// a server answers the broadcast of CL_LocalServers_f with a challenge first
++	if( host.realtime - lan_scan_time < SERVER_QUERY_TIMEOUT && NET_IsReservedAdr( from ))
++	{
++		CL_ServerQueryTrack( from );
++		cls.server_queries[CL_ServerQueryHash( from )]->challenged = true;
++		CL_SendGoldSrcQuery( from, NETAPI_REQUEST_DETAILS, challenge );
++	}
++#endif
+ }
+ 
+ /*
+@@ -2694,7 +2759,7 @@ qboolean CL_IsFromConnectingServer( netadr_t from )
+ 
+ static void CL_HandleTestPacket( netadr_t from, sizebuf_t *msg )
+ {
+-	byte	recv_buf[NET_MAX_FRAGMENT];
++	BIG_LOCAL byte	recv_buf[NET_MAX_FRAGMENT];
+ 	dword	crcValue;
+ 	int	realsize;
+ 	dword	crcValue2 = 0;
+@@ -3358,7 +3423,18 @@ static void CL_ReadPackets( void )
+ 		if( host.realtime - cls.netchan.last_received > cl_timeout.value )
+ 		{
+ 			Con_Printf( "\nServer connection timed out.\n" );
++#if LAKESHARK_XASH_LCD7B
++			static int attempts;
++			if( host.realtime - cls.netchan.connect_time > 120.0 )
++				attempts = 0; // that connection worked for a while
++			const qboolean again = attempts < (int)cl_autoretry.value;
++			attempts = again ? attempts + 1 : 0;
++			CL_Disconnect();
++			if( again )
++				Cbuf_AddText( "retry\n" );
++#else
+ 			CL_Disconnect();
++#endif
+ 			return;
+ 		}
+ 	}
+@@ -3547,7 +3623,7 @@ void CL_ProcessFile( qboolean successfully_received, const char *filename )
+ 
+ 		if( cl.resourcesneeded.pNext == &cl.resourcesneeded )
+ 		{
+-			byte	msg_buf[MAX_INIT_MSG];
++			BIG_LOCAL byte	msg_buf[MAX_INIT_MSG];
+ 			sizebuf_t msg;
+ 
+ 			MSG_Init( &msg, "Resource Registration", msg_buf, sizeof( msg_buf ));
+@@ -3935,6 +4011,9 @@ static void CL_InitLocal( void )
+ 	cl.resourcesonhand.pNext = cl.resourcesonhand.pPrev = &cl.resourcesonhand;
+ 
+ 	Cvar_RegisterVariable( &cl_ticket_generator );
++#if LAKESHARK_XASH_LCD7B
++	Cvar_RegisterVariable( &cl_autoretry );
++#endif
+ 	Cvar_RegisterVariable( &cl_advertise_engine_in_name );
+ 	Cvar_RegisterVariable( &cl_log_outofband );
+ 	Cvar_RegisterVariable( &cl_autorecord );
+diff --git a/engine/client/cl_netgraph.c b/engine/client/cl_netgraph.c
+index fa40bf1a..79fcb705 100644
+--- a/engine/client/cl_netgraph.c
++++ b/engine/client/cl_netgraph.c
+@@ -22,6 +22,8 @@ GNU General Public License for more details.
+ #define NET_TIMINGS			256
+ #elif XASH_LOW_MEMORY == 2
+ #define NET_TIMINGS			64
++#elif XASH_LOW_MEMORY == 3
++#define NET_TIMINGS			256
+ #endif
+ #define NET_TIMINGS_MASK		(NET_TIMINGS - 1)
+ #define LATENCY_AVG_FRAC		0.5f
+diff --git a/engine/client/cl_steam.c b/engine/client/cl_steam.c
+index 814d195a..1f889973 100644
+--- a/engine/client/cl_steam.c
++++ b/engine/client/cl_steam.c
+@@ -45,7 +45,13 @@ GNU General Public License for more details.
+ #define SBRK_CONNECT_RETRY_DELAY	5.0
+ #define SBRK_TICKET_SIZE_MAX 		2048
+ 
+-static CVAR_DEFINE_AUTO( cl_steam_broker_addr, "127.0.0.1:27420", FCVAR_PRIVILEGED|FCVAR_ARCHIVE, "address of steam broker instance" );
++#if LAKESHARK_XASH_LCD7B // the broker is on another machine
++#define SBRK_DEFAULT_ADDRESS ""
++#else
++#define SBRK_DEFAULT_ADDRESS "127.0.0.1:27420"
++#endif
++
++static CVAR_DEFINE_AUTO( cl_steam_broker_addr, SBRK_DEFAULT_ADDRESS, FCVAR_PRIVILEGED|FCVAR_ARCHIVE, "address of steam broker instance" );
+ 
+ typedef enum
+ {
+@@ -342,6 +348,9 @@ static void SteamBroker_HandleDataRx( void )
+ 
+ static void SteamBroker_UpdateIdle( void )
+ {
++	if( !cl_steam_broker_addr.string[0] )
++		return;
++
+ 	if( broker.idle_cycle_timeout < Platform_DoubleTime( ))
+ 	{
+ 		if( SteamBroker_UpdateBrokerAddress( ))
+diff --git a/engine/client/input/in_keys.c b/engine/client/input/in_keys.c
+index 82f733b2..c774d491 100644
+--- a/engine/client/input/in_keys.c
++++ b/engine/client/input/in_keys.c
+@@ -525,7 +525,7 @@ Autocomplete for bind command
+ qboolean Cmd_GetKeysList( const char *s, char *completedname, int length, qboolean print_suggestions )
+ {
+ 	size_t i, numkeys;
+-	string keys_strings[ARRAYSIZE( keys )];
++	BIG_LOCAL string keys_strings[ARRAYSIZE( keys )];
+ 	string matchbuf;
+ 
+ 	// compare keys list with current keyword
+diff --git a/engine/client/parse/cl_parse.c b/engine/client/parse/cl_parse.c
+index 930c19bd..0888b75a 100644
+--- a/engine/client/parse/cl_parse.c
++++ b/engine/client/parse/cl_parse.c
+@@ -393,7 +393,7 @@ qboolean CL_RequestMissingResources( void )
+ 
+ void CL_BatchResourceRequest( qboolean initialize )
+ {
+-	byte data[MAX_INIT_MSG];
++	BIG_LOCAL byte data[MAX_INIT_MSG];
+ 	sizebuf_t msg;
+ 	qboolean done_downloading = true;
+ 
+@@ -700,7 +700,7 @@ CL_ParseResourceRequest
+ */
+ void CL_SendResourceList( const resource_t *list, int count )
+ {
+-	byte buffer[MAX_INIT_MSG];
++	BIG_LOCAL byte buffer[MAX_INIT_MSG];
+ 	sizebuf_t sbuf;
+ 
+ 	MSG_Init( &sbuf, "ResourceBlock", buffer, sizeof( buffer ));
+@@ -2140,7 +2140,11 @@ static void CL_ParseCvarValue( sizebuf_t *msg, const qboolean ext, const connpro
+ 	if( proto == PROTO_GOLDSRC_STEAM )
+ 	{
+ 		if( !Q_stricmp( cvarName, "sv_version" ))
++#if LAKESHARK_XASH_LCD7B // servers may ask, but they get the real answer
++			response = va( "%s/Xash3D,%i,%i", XASH_VERSION, PROTOCOL_GOLDSRC_STEAM_VERSION, Q_buildnum( ));
++#else
+ 			response = "1.1.2.2/Stdio,48,10211";
++#endif
+ 	}
+ 
+ 	if( !response )
+diff --git a/engine/common/cmd.c b/engine/common/cmd.c
+index 0739ae9e..54a7390a 100644
+--- a/engine/common/cmd.c
++++ b/engine/common/cmd.c
+@@ -573,7 +573,7 @@ will point into this temporary buffer.
+ */
+ void Cmd_TokenizeString( const char *text )
+ {
+-	char	cmd_token[MAX_CMD_BUFFER];
++	BIG_LOCAL char	cmd_token[MAX_CMD_BUFFER];
+ 
+ 	// clear the args from the last string
+ 	for( int i = 0; i < cmd_argc; i++ )
+@@ -987,7 +987,7 @@ so when they are typed in at the console, they will need to be forwarded.
+ #if !XASH_DEDICATED
+ void Cmd_ForwardToServer( void )
+ {
+-	char str[MAX_CMD_BUFFER];
++	BIG_LOCAL char str[MAX_CMD_BUFFER];
+ 
+ 	if( cls.demoplayback )
+ 	{
+diff --git a/engine/common/common.c b/engine/common/common.c
+index 3179c79d..571d2b6a 100644
+--- a/engine/common/common.c
++++ b/engine/common/common.c
+@@ -284,9 +284,16 @@ static byte *LZSS_CompressNoAlloc( lzss_state_t *state, byte *pInput, int input_
+ 	header->size = LittleLong( input_length );
+ 
+ 	// create the compression work buffers, small enough (~64K) for stack
++#if XASH_ESP32
++	static lzss_list_t hash_table[256];
++	static lzss_node_t hash_node[LZSS_WINDOW_SIZE];
++	state->hash_table = hash_table;
++	state->hash_node = hash_node;
++#else
+ 	state->hash_table = (lzss_list_t *)alloca( 256 * sizeof( lzss_list_t ));
+-	memset( state->hash_table, 0, 256 * sizeof( lzss_list_t ));
+ 	state->hash_node = (lzss_node_t *)alloca( state->window_size * sizeof( lzss_node_t ));
++#endif
++	memset( state->hash_table, 0, 256 * sizeof( lzss_list_t ));
+ 	memset( state->hash_node, 0, state->window_size * sizeof( lzss_node_t ));
+ 
+ 	while( input_length > 0 )
+diff --git a/engine/common/common.h b/engine/common/common.h
+index 7db72247..be62bd7f 100644
+--- a/engine/common/common.h
++++ b/engine/common/common.h
+@@ -128,9 +128,20 @@ typedef enum instance_e
+ #elif XASH_LOW_MEMORY == 2
+ #define MAX_DECALS		256	// touching TE_DECAL messages, etc
+ #define MAX_STATIC_ENTITIES	32	// static entities that moved on the client when level is spawn
++#elif XASH_LOW_MEMORY == 3
++#define MAX_DECALS		512	// touching TE_DECAL messages, etc
++#define MAX_STATIC_ENTITIES	128	// static entities that moved on the client when level is spawn
+ #endif
+ 
+ #define MAX_SERVERINFO_STRING 512  // server handles too many settings. expand to 1024?
++// for the network buffers of 32 to 64 KB in functions that never call themselves: the main task's stack
++// on ESP32 is smaller than two of them
++#if XASH_ESP32
++#define BIG_LOCAL static
++#else
++#define BIG_LOCAL
++#endif
++
+ #define MAX_PRINT_MSG         8192 // how many symbols can handle single call of Con_Printf or Con_DPrintf
+ #define MAX_TOKEN             2048 // parse token length
+ #define MAX_USERMSG_LENGTH    2048 // don't modify it's relies on a client-side definitions
+diff --git a/engine/common/http/net_http_xash.c b/engine/common/http/net_http_xash.c
+index f5e048e5..ad4fadd3 100644
+--- a/engine/common/http/net_http_xash.c
++++ b/engine/common/http/net_http_xash.c
+@@ -1007,7 +1007,7 @@ process incoming data
+ */
+ static int HTTP_FileProcessStream( httpfile_t *curfile )
+ {
+-	char buf[MAX_HTTP_BUFFER_SIZE + 1];
++	BIG_LOCAL char buf[MAX_HTTP_BUFFER_SIZE + 1];
+ 	char *begin = 0;
+ 	int res;
+ 
+diff --git a/engine/common/mod_studio.c b/engine/common/mod_studio.c
+index dbd1d60b..755ef6ba 100644
+--- a/engine/common/mod_studio.c
++++ b/engine/common/mod_studio.c
+@@ -48,6 +48,9 @@ typedef struct mstudiocache_s
+ #elif XASH_LOW_MEMORY == 2
+ #define STUDIO_CACHESIZE   16
+ #define STUDIO_CACHE_HULLS MAXSTUDIOBONES
++#elif XASH_LOW_MEMORY == 3
++#define STUDIO_CACHESIZE   16
++#define STUDIO_CACHE_HULLS (STUDIO_CACHESIZE * 24)
+ #endif
+ #define STUDIO_CACHEMASK   (STUDIO_CACHESIZE - 1)
+ 
+diff --git a/engine/common/net_chan.c b/engine/common/net_chan.c
+index 68809185..af231016 100644
+--- a/engine/common/net_chan.c
++++ b/engine/common/net_chan.c
+@@ -654,7 +654,7 @@ static void Netchan_CreateFragments_( netchan_t *chan, sizebuf_t *msg )
+ 	if( chan->use_bz2 && memcmp( MSG_GetData( msg ), "BZ2", 4 ))
+ 	{
+ #if !XASH_DEDICATED
+-		byte pbOut[0x10000];
++		BIG_LOCAL byte pbOut[0x10000];
+ 		uint uSourceSize = MSG_GetNumBytesWritten( msg );
+ 		uint uCompressedSize = MSG_GetNumBytesWritten( msg ) - 4;
+ 		if( BZ2_bzBuffToBuffCompress( pbOut, &uCompressedSize, MSG_GetData( msg ), uSourceSize, 9, 0, 30 ) == BZ_OK )
+@@ -1156,7 +1156,7 @@ qboolean Netchan_CopyNormalFragments( netchan_t *chan, sizebuf_t *msg, size_t *l
+ 	if( chan->use_bz2 && size >= 4 && !memcmp( MSG_GetData( msg ), "BZ2", 4 ))
+ 	{
+ #if !XASH_DEDICATED
+-		byte buf[0x10000];
++		BIG_LOCAL byte buf[0x10000];
+ 		uint uDecompressedLen = Q_min( sizeof( buf ), MSG_GetMaxBytes( msg ));
+ 		int bz2_err = BZ2_bzBuffToBuffDecompress( buf, &uDecompressedLen, MSG_GetData( msg ) + 4, size - 4, 1, 0 );
+ 
+@@ -1174,7 +1174,7 @@ qboolean Netchan_CopyNormalFragments( netchan_t *chan, sizebuf_t *msg, size_t *l
+ 	}
+ 	else if( chan->use_lzss && LZSS_IsCompressed( MSG_GetData( msg ), size ))
+ 	{
+-		byte buf[NET_MAX_MESSAGE];
++		BIG_LOCAL byte buf[NET_MAX_MESSAGE];
+ 		uint uDecompressedLen = LZSS_GetActualSize( MSG_GetData( msg ), size );
+ 
+ 		if( uDecompressedLen == 0 || uDecompressedLen > sizeof( buf ))
+@@ -1516,7 +1516,7 @@ A 0 length will still generate a packet and deal with the reliable messages.
+ */
+ void Netchan_TransmitBits( netchan_t *chan, int length, const byte *data )
+ {
+-	byte	send_buf[NET_MAX_MESSAGE];
++	BIG_LOCAL byte	send_buf[NET_MAX_MESSAGE];
+ 	qboolean	send_reliable_fragment;
+ 	qboolean	send_reliable;
+ 	sizebuf_t	send;
+@@ -1651,7 +1651,7 @@ void Netchan_TransmitBits( netchan_t *chan, int length, const byte *data )
+ 				// if it's not in-memory, then we'll need to copy it in frame the file handle.
+ 				if( pbuf->isfile && !pbuf->isbuffer )
+ 				{
+-					byte	filebuffer[NET_MAX_FRAGMENT];
++					BIG_LOCAL byte	filebuffer[NET_MAX_FRAGMENT];
+ 					file_t	*file;
+ 
+ 					if( pbuf->iscompressed )
+@@ -2007,7 +2007,7 @@ qboolean Netchan_Process( netchan_t *chan, sizebuf_t *msg )
+ 
+ 				if( pbuf )
+ 				{
+-					byte	buffer[NET_MAX_FRAGMENT];
++					BIG_LOCAL byte	buffer[NET_MAX_FRAGMENT];
+ 					sizebuf_t	temp;
+ 
+ 					int size = MSG_GetNumBitsRead( msg ) + frag_offset[i];
+diff --git a/engine/common/net_ws.c b/engine/common/net_ws.c
+index 80326566..a504aac8 100644
+--- a/engine/common/net_ws.c
++++ b/engine/common/net_ws.c
+@@ -1344,7 +1344,7 @@ queue normal and lagged packets
+ */
+ static qboolean NET_QueuePacket( int net_socket, netsrc_t sock, netadr_t *from, byte *data, size_t *length )
+ {
+-	byte		buf[NET_MAX_FRAGMENT];
++	BIG_LOCAL byte	buf[NET_MAX_FRAGMENT];
+ 	struct sockaddr_storage	addr = { 0 };
+ 
+ 	*length = 0;
+@@ -1459,7 +1459,7 @@ static int NET_SendLong( netsrc_t sock, int net_socket, const char *buf, size_t
+ 	// do we need to break this packet up?
+ 	if( splitsize > sizeof( SPLITPACKET ) && sock == NS_SERVER && len > splitsize )
+ 	{
+-		char		packet[SPLITPACKET_MAX_SIZE];
++		BIG_LOCAL char	packet[SPLITPACKET_MAX_SIZE];
+ 		int body_size = splitsize - sizeof( SPLITPACKET );
+ 
+ 		net.sequence_number++;
+diff --git a/engine/common/net_ws.h b/engine/common/net_ws.h
+index d7cbec47..a5e608c4 100644
+--- a/engine/common/net_ws.h
++++ b/engine/common/net_ws.h
+@@ -39,6 +39,8 @@ typedef enum
+ 
+ #if !XASH_LOW_MEMORY
+ #define MAX_INIT_MSG		0x30000	// max length of possible message
++#elif XASH_LOW_MEMORY == 3
++#define MAX_INIT_MSG		0x10000	// what a GoldSrc server can send
+ #else
+ #define MAX_INIT_MSG		0x8000
+ #endif
+diff --git a/engine/common/netchan.h b/engine/common/netchan.h
+index 1c55fd52..0c778900 100644
+--- a/engine/common/netchan.h
++++ b/engine/common/netchan.h
+@@ -99,6 +99,14 @@ GNU General Public License for more details.
+ 	#define NUM_PACKET_ENTITIES		64
+ 	#define MAX_CUSTOM_BASELINES		8
+ 	#define NET_MAX_FRAGMENT		32768
++#elif XASH_LOW_MEMORY == 3
++	// A client for real servers: over a second of deltas at 30 updates per second.
++	#undef MULTIPLAYER_BACKUP
++	#undef SINGLEPLAYER_BACKUP
++	#undef NUM_PACKET_ENTITIES
++	#define MULTIPLAYER_BACKUP		32
++	#define SINGLEPLAYER_BACKUP		4
++	#define NUM_PACKET_ENTITIES		64
+ #endif
+ 
+ /*
+diff --git a/engine/common/protocol.h b/engine/common/protocol.h
+index 9472c42d..6a30c2a4 100644
+--- a/engine/common/protocol.h
++++ b/engine/common/protocol.h
+@@ -212,6 +212,26 @@ GNU General Public License for more details.
+ #define MAX_CUSTOM			512
+ #define MAX_RENDER_DECALS	128
+ #define MAX_RESOURCES		1024
++#elif XASH_LOW_MEMORY == 3
++#undef MAX_VISIBLE_PACKET
++#undef MAX_VISIBLE_PACKET_VIS_BYTES
++#undef MAX_EVENTS
++#undef MAX_MODELS
++#undef MAX_SOUNDS
++#undef MAX_DLIGHTS
++#undef MAX_ELIGHTS
++#undef MAX_RENDER_DECALS
++#undef MAX_RESOURCES
++// everything a GoldSrc server can send fits, the rest is small
++#define MAX_VISIBLE_PACKET		256
++#define MAX_VISIBLE_PACKET_VIS_BYTES	((MAX_VISIBLE_PACKET + 7) / 8)
++#define MAX_EVENTS			256
++#define MAX_MODELS			1024
++#define MAX_SOUNDS			1024
++#define MAX_DLIGHTS			16
++#define MAX_ELIGHTS			32
++#define MAX_RENDER_DECALS		128
++#define MAX_RESOURCES		2048
+ #endif
+ 
+ // Quake1 Protocol
+diff --git a/engine/platform/platform.h b/engine/platform/platform.h
+index 30b854ad..dc6fbfff 100644
+--- a/engine/platform/platform.h
++++ b/engine/platform/platform.h
+@@ -26,6 +26,9 @@ GNU General Public License for more details.
+ #include "cursor_type.h"
+ #include "key_modifiers.h"
+ 
++// the platform polls its keyboard, mouse and gamepad in Platform_RunEvents and has no cursor of its own
++#define XASH_POLLED_INPUT ( XASH_PS4 || ( XASH_ESP32 && LAKESHARK_XASH_LCD7B ))
++
+ /*
+ ==============================================================================
+ 
+@@ -365,7 +368,7 @@ void Platform_SetClipboardText( const char *buffer );
+ static inline void Platform_PreCreateMove( void ) { }
+ static inline int Platform_GetClipboardText( char *buffer, size_t size ) { return 0; }
+ static inline void Platform_SetClipboardText( const char *buffer ) { }
+-#if XASH_PS4 // platform/ps4/kbm_ps4.c
++#if XASH_POLLED_INPUT // platform/ps4/kbm_ps4.c or the firmware
+ void Platform_SetCursorType( VGUI_DefaultCursor type );
+ void GAME_EXPORT Platform_GetMousePos( int *x, int *y );
+ void GAME_EXPORT Platform_SetMousePos( int x, int y );
+@@ -381,18 +384,18 @@ static inline void GAME_EXPORT Platform_GetMousePos( int *x, int *y )
+ 	if( x ) *x = 0;
+ 	if( y ) *y = 0;
+ }
+-#endif // XASH_PS4
++#endif // XASH_POLLED_INPUT
+ #endif // XASH_SDL
+ 
+ // the platform without a cursor of its own draws it after everything else
+-#if XASH_PS4
++#if XASH_POLLED_INPUT
+ void Platform_DrawCursor( void );
+ #else
+ static inline void Platform_DrawCursor( void ) { }
+ #endif
+ 
+ // platforms that can't detect a mouse assume it's there
+-#if XASH_PS4
++#if XASH_POLLED_INPUT
+ qboolean Platform_MouseConnected( void );
+ #else
+ static inline qboolean Platform_MouseConnected( void ) { return true; }
+@@ -401,7 +404,7 @@ static inline qboolean Platform_MouseConnected( void ) { return true; }
+ #if XASH_SDL || XASH_DOS
+ void Platform_RunEvents( void );
+ void Platform_MouseMove( float *x, float *y );
+-#elif XASH_PS4 // the gamepad, keyboard and mouse are polled in Platform_RunEvents
++#elif XASH_POLLED_INPUT // the gamepad, keyboard and mouse are polled in Platform_RunEvents
+ void Platform_RunEvents( void );
+ void Platform_MouseMove( float *x, float *y );
+ #else
+@@ -415,7 +418,7 @@ static inline void Platform_MouseMove( float *x, float *y )
+ 
+ // rect is the area where the text is edited, in render coordinates, so the platform
+ // might keep it visible when it shows the on-screen keyboard over the game
+-#if XASH_SDL >= 2 || XASH_PSVITA || XASH_DOS || XASH_USE_EVDEV || XASH_PS4
++#if XASH_SDL >= 2 || XASH_PSVITA || XASH_DOS || XASH_USE_EVDEV || XASH_POLLED_INPUT
+ void Platform_EnableTextInput( qboolean enable, int x, int y, int w, int h );
+ #else
+ static inline void Platform_EnableTextInput( qboolean enable, int x, int y, int w, int h ) { }
+@@ -430,7 +433,7 @@ int Platform_TranslateKeyLayout( int keynum );
+ static inline int Platform_TranslateKeyLayout( int keynum ) { return keynum; }
+ #endif
+ 
+-#if XASH_SDL >= 2 || XASH_PS4
++#if XASH_SDL >= 2 || XASH_POLLED_INPUT
+ int Platform_JoyInit( void ); // returns number of connected gamepads, negative if error
+ void Platform_JoyShutdown( void );
+ void Platform_CalibrateGamepadGyro( void );
+diff --git a/engine/server/sv_client.c b/engine/server/sv_client.c
+index 16a8e669..1aed0e2c 100644
+--- a/engine/server/sv_client.c
++++ b/engine/server/sv_client.c
+@@ -1653,7 +1653,7 @@ This will be sent on the initial connection and upon each server load.
+ */
+ static qboolean SV_New_f( sv_client_t *cl )
+ {
+-	byte		msg_buf[MAX_INIT_MSG];
++	BIG_LOCAL byte	msg_buf[MAX_INIT_MSG];
+ 	char		szRejectReason[128];
+ 	char		szAddress[128];
+ 	char		szName[32];
+@@ -2082,7 +2082,7 @@ SV_SendRes_f
+ */
+ static qboolean SV_SendRes_f( sv_client_t *cl )
+ {
+-	byte	buffer[MAX_INIT_MSG];
++	BIG_LOCAL byte	buffer[MAX_INIT_MSG];
+ 	sizebuf_t	msg;
+ 
+ 	if( cl->state != cs_connected )
+diff --git a/engine/server/sv_frame.c b/engine/server/sv_frame.c
+index ebbfd368..20555633 100644
+--- a/engine/server/sv_frame.c
++++ b/engine/server/sv_frame.c
+@@ -673,7 +673,7 @@ SV_SendClientDatagram
+ */
+ static void SV_SendClientDatagram( sv_client_t *cl )
+ {
+-	byte	msg_buf[MAX_DATAGRAM];
++	BIG_LOCAL byte	msg_buf[MAX_DATAGRAM];
+ 	sizebuf_t	msg;
+ 
+ 	memset( msg_buf, 0, sizeof( msg_buf ));
+diff --git a/engine/server/sv_game.c b/engine/server/sv_game.c
+index c8459d1b..be59253b 100644
+--- a/engine/server/sv_game.c
++++ b/engine/server/sv_game.c
+@@ -603,7 +603,7 @@ void SV_RestartAmbientSounds( void )
+ 	// TODO: we don't know sounds state on remote server
+ 	// as it's used only for demos, maybe this could be implemented on client side?
+ #if !XASH_DEDICATED
+-	soundlist_t	soundInfo[256];
++	BIG_LOCAL soundlist_t	soundInfo[256];
+ 	string		curtrack, looptrack;
+ 	int		nSounds;
+ 	int		position;
+diff --git a/engine/server/sv_save.c b/engine/server/sv_save.c
+index 6ae0912f..b02a1b06 100644
+--- a/engine/server/sv_save.c
++++ b/engine/server/sv_save.c
+@@ -1256,7 +1256,7 @@ write out the list of premanent decals for this level
+ */
+ static qboolean SaveClientState( SAVERESTOREDATA *pSaveData, const char *level, int changelevel )
+ {
+-	soundlist_t	soundInfo[MAX_CHANNELS];
++	BIG_LOCAL soundlist_t	soundInfo[MAX_CHANNELS];
+ 	sv_client_t	*cl = svs.clients;
+ 	char		name[MAX_QPATH];
+ 	int		i;

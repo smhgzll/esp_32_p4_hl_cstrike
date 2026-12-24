@@ -37,6 +37,7 @@ def main():
     cli.add_argument("source", type=Path)
     cli.add_argument("archives", type=Path)
     cli.add_argument("output", type=Path)
+    cli.add_argument("--cs-client", type=Path, help="Build directory of cs16-client: also link cs-client.so")
     cli.add_argument("--cxx", default="riscv32-esp-elf-g++")
     cli.add_argument("--nm", default="riscv32-esp-elf-nm")
     args = cli.parse_args()
@@ -55,17 +56,23 @@ def main():
         "-Wl,-e,lakeshark_client_probe", "-Wl,--wrap=atexit",
         str(probe.with_name("client_entry.cpp")), str(archives / "freevgui/libvgui.a"),
     ]
+    # The Half-Life modules are linked as before; only cs16-client carries much unused code.
+    parts = [
+        ("hl", archives / "dlls" / f"hl{SUFFIX}.a", [*server_flags, str(vcs)]),
+        ("client", archives / "cl_dll" / f"client{SUFFIX}.a", [*client_flags, str(vcs)]),
+    ]
+    if args.cs_client:
+        parts.append(("cs-client", args.cs_client.resolve() / "cl_dll" / f"client{SUFFIX}.a", [
+            "-Wl,--gc-sections", "-Wl,-e,lakeshark_client_probe", "-Wl,--wrap=atexit",
+            str(probe.with_name("client_entry.cpp")),
+        ]))
     modules = []
-    for target, folder, extra in (
-        ("hl", "dlls", server_flags),
-        ("client", "cl_dll", client_flags),
-    ):
+    for target, archive, extra in parts:
         module = output / f"{target}.so"
         subprocess.run([
             args.cxx, *FLAGS, "-Os", "-fPIC", "-shared", "-nostdlib",
             "-Wl,--no-relax", "-Wl,-Bsymbolic", "-o", str(module),
-            "-Wl,--whole-archive", str(archives / folder / (target + SUFFIX + ".a")),
-            "-Wl,--no-whole-archive", *extra, str(vcs),
+            "-Wl,--whole-archive", str(archive), "-Wl,--no-whole-archive", *extra,
         ], check=True)
         print(f"{module}: {module.stat().st_size} bytes")
         modules.append(module)
