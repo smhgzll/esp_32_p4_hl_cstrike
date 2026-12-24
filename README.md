@@ -37,6 +37,20 @@ Requires a supported LakeShark launcher and rollback bootloader. The Waveshare f
 
 ---
 
+## Waveshare 7-inch (LCD-7B): multiplayer and Counter-Strike 1.6
+
+A separate build for the ESP32-P4-WIFI6-Touch-LCD-7B adds Wi-Fi, a server browser, Xash3D and GoldSrc servers, a
+Counter-Strike 1.6 client, and USB keyboard and mouse.
+
+**It has been tested in a PC simulation with the board's memory limits, not on the board yet.**
+
+**[Guide](docs/lcd7b/README.md)** · [Tests](docs/lcd7b/TESTS.md) · [Hardware](docs/lcd7b/HARDWARE.md) ·
+[Research report](research/REPORT.md)
+
+The rest of this page is about the other boards.
+
+---
+
 <h2 align="center">What runs</h2>
 
 <table align="center">
@@ -168,7 +182,7 @@ For the T-Display, see [keyboard and touch controls](integrations/lakeshark/INST
 
 - The late maps sit close to the 32 MB PSRAM ceiling. A long session can fail a load; restart to recover.
 - Level loads take around 10 seconds.
-- No network multiplayer.
+- No network multiplayer, except on the [LCD-7B](docs/lcd7b/README.md).
 
 ---
 

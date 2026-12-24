@@ -53,15 +53,15 @@ of this board.
 
 | | |
 |---|---|
-| Core 0 | game, prediction, network parsing, visibility, edges and surfaces; its share of the parallel work |
-| Core 1 | sound mixing, half of the world spans, model vertices and pixel conversion, scaling and display, TCP/IP, USB, Wi-Fi |
+| Core 0 | game, prediction, network messages, sound mixing, visibility, edges and surfaces; its share of the parallel work |
+| Core 1 | sound output and MP3, up to half of the world spans, model vertices and pixel conversion, display, TCP/IP, USB, Wi-Fi |
 | PPA | scales the finished picture to the panel |
 | DMA | panel, sound, card, Wi-Fi |
 | PSRAM | code (copied from flash at the start), game data, picture and depth buffers |
 | Internal RAM | stacks of time-critical tasks, driver buffers, small allocations |
 
-This division comes from the base port, whose author measured it on another ESP32-P4 board. It has to be profiled here
-before it is changed: `p4_stats 2` and `p4_pcprofile` exist for that.
+The game and display side of this division comes from the base port; network, USB and Wi-Fi were added on core 1. Profile
+it on the board before changing it: `p4_stats 2` and `p4_pcprofile` exist for that.
 
 ## Flash
 

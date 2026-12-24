@@ -1,0 +1,99 @@
+# Tests of the LCD-7B build
+
+**Nothing has run on the board yet, so there are no measured frame rates.** The tests below ran on 24 December 2026 in the
+[PC simulation](../../half-life/simulator/README.md): the firmware's own sources, compiled for 32-bit x86, with ESP-IDF's
+memory allocator and exactly the memory the firmware leaves free. It shows crashes, wrong pictures and what doesn't fit.
+It cannot show speed, and the drivers are not part of it.
+
+The servers were Valve's Half-Life Dedicated Server (build 10211, `sv_lan 1`) and the Xash3D server, on the same PC in a
+separate network.
+
+## Results
+
+| Test | Result |
+|---|---|
+| Build from a fresh clone with the commands in the guide | PASS |
+| The 4.3-inch build still compiles | PASS |
+| The T-Display build | not rebuilt |
+| Campaign: new game, level change, save, load | PASS |
+| All 125 Half-Life maps load | 124 PASS, `rocket_frenzy` doesn't fit |
+| Deathmatch on Valve's server, protocol 48 | PASS |
+| Deathmatch on a Xash3D server, protocol 49 | PASS |
+| Counter-Strike on Valve's server: join, team, class, buy, shoot | PASS |
+| 25 Counter-Strike and 16 deathmatch maps joined on Valve's server | PASS, except `rocket_frenzy` |
+| Two boards on one Counter-Strike server, one playing, one watching | PASS |
+| The server changes the map | PASS |
+| The server changes the map and its "reconnect" is lost (10 % loss, 70 changes) | PASS, the client notices after 3 s and rejoins |
+| All 25 Counter-Strike maps, one after the other, in one session with random play | PASS; at worst 0.1 MB free, `cs_havana` and `de_chateau` reload textures |
+| 21 deathmatch maps in one session with random play | PASS; at worst 0.6 MB free |
+| Nine boards on one Counter-Strike server, eight different player models | PASS, 7 MB free |
+| Random play on 18 maps with the address sanitizer | PASS, no errors |
+| Counter-Strike for 12 minutes, 6 maps, 80 ms ping, 3 % loss each way, one outage of 12 s | PASS; at worst 4.3 MB free |
+| Deathmatch for 13 minutes, 8 maps, 60 ms ping, 2 % loss each way, one outage of 12 s | PASS; at worst 7.9 MB free |
+| Spectator with the small second picture and the overview map | PASS |
+| Lost connection: timeout, automatic reconnection | PASS |
+| Server password, asked for in the menu | PASS |
+| LAN list: Valve and Xash3D servers; each game shows only its own | PASS |
+| Internet list for both games, with players and ping (live servers, queried only) | PASS |
+| Address typed by hand, saved and shown after a restart | PASS |
+| Map, texture file and sound downloaded over HTTP and from the server; files identical | PASS |
+| Server that needs Steam: no broker, silent broker | PASS, refused with a message |
+| Broker protocol, with a stand-in that sends no real ticket | PASS |
+| Real Steam ticket | **not tested** |
+| All seven picture sizes, changed in the menu, in the campaign and during a Counter-Strike game | PASS |
+| Memory runs out | PASS, back to the menu with a message |
+| Change between the games in the menu | PASS |
+| Wi-Fi page: list, wrong password, join, remembered after a restart (simulated radio) | PASS |
+| Mouse report decoder (`tests/test_hid_mouse.c`) | PASS |
+
+## Multiplayer compatibility
+
+| Server | Protocol | Login | Result |
+|---|---|---|---|
+| Xash3D, own network | 49 | none | joined and played |
+| Xash3D, Internet | 49 | none | listed; not joined |
+| Valve HLDS, Half-Life, `sv_lan 1` | 48 | none | joined and played |
+| Valve HLDS, Counter-Strike 1.6, `sv_lan 1` | 48 | none | joined and played |
+| ReHLDS, `sv_lan 1` | 48 | none | not tested; its source accepts the login the same way |
+| Any GoldSrc server, `sv_lan 0` | 48 | Steam ticket through the broker | not tested |
+| VAC-secured server | 48 | Steam ticket | not tested, probably refused |
+| Servers of the older versions (protocols 45, 46) | 45, 46 | | in the engine, not tested |
+
+The client tells the truth about itself: its name starts with `[Xash3D]` and it reports its own version. Some servers kick
+clients that are not Valve's. This port does nothing to avoid that.
+
+## First session on the board
+
+Needs the board, a card with your own game files, a keyboard and a mouse. Save the present firmware first (see the
+[guide](README.md#build)). Do the steps in this order and stop at the first one that fails; keep the serial log.
+
+| | Step | Expected |
+|---|---|---|
+| 1 | Flash, start without a card | "No SD card" on the panel, not mirrored, right colours |
+| 2 | Insert the card | main menu within a minute |
+| 3 | Touch the four corners of the menu | the pointer follows the finger |
+| 4 | Keyboard alone, mouse alone | both work in the menu |
+| 5 | Keyboard and mouse through a hub | both work together; the log shows two devices |
+| 6 | New game, `p4_stats 2` | picture, sound, frame rate; write the overlay down |
+| 7 | Save, switch off, on, load | the saved game is there |
+| 8 | `p4_bench 300` at each picture size, standing at the start of `c1a0` | frame times for the table below |
+| 9 | Options, Wi-Fi | networks listed, joined, address shown |
+| 10 | LAN game with a Xash3D server on the PC, `crossfire` | listed and joined |
+| 11 | The same with HLDS, `boot_camp` | listed and joined |
+| 12 | Counter-Strike, `de_dust2`, then `de_dust`, `cs_assault`, `cs_office`, `fy_iceworld` | joined; ping and loss in the overlay |
+| 13 | 30 minutes on a server with map changes | lowest PSRAM and internal RAM in the overlay stay above zero |
+| 14 | Switch the router off for 20 seconds during a game | rejoins by itself |
+| 15 | Steam broker with your own account | a server with `sv_lan 0` accepts the ticket |
+
+`fy_iceworld` is not part of Counter-Strike; the server must have it.
+
+| Picture size | `c1a0`, ms per frame | `de_dust2` with 1 player | `de_dust2` with 10 players |
+|---|---|---|---|
+| 200x120 | | | |
+| 256x150 | | | |
+| 320x192 | | | |
+| 400x240 | | | |
+| 512x300 | | | |
+
+Things most likely to need work: internal RAM with Wi-Fi, USB and sound together; the USB port at full speed; the wait
+for the card while Wi-Fi is busy.

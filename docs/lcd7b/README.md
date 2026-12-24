@@ -159,7 +159,8 @@ traffic, and the time spent on world, models, sound, network, prediction, game c
 ## Known limits
 
 - The Half-Life deathmatch map `rocket_frenzy` does not fit in memory.
-- Very large Counter-Strike maps (`de_torn`, `cs_havana`) leave less than 1.5 MB free and reload textures while you play.
+- Large Counter-Strike maps (`cs_havana`, `de_torn`, `de_chateau`) use all the memory and reload some textures while you
+  play.
 - No voice chat. No local Counter-Strike server or bots.
 - The buying and team menus are text, not the PC's panels.
 - No Ethernet: the board has no connector for it.
