@@ -6,7 +6,16 @@
 #define LAKESHARK_RENDER_WIDTH 400
 #define LAKESHARK_RENDER_HEIGHT 240
 #endif
+#ifdef LAKESHARK_XASH_LCD7B
+/* The size can change while running. LAKESHARK_RENDER_* is the one to start with. */
+extern int game_width, game_height;
+#define GAME_WIDTH game_width
+#define GAME_HEIGHT game_height
+/* Between two frames, from the task that draws them. On ESP_ERR_NO_MEM the old size stays. */
+esp_err_t game_display_set_size(int width, int height);
+#else
 enum { GAME_WIDTH = LAKESHARK_RENDER_WIDTH, GAME_HEIGHT = LAKESHARK_RENDER_HEIGHT };
+#endif
 
 esp_err_t game_display_init(void);
 esp_err_t game_display_brightness(unsigned percent);

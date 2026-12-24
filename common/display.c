@@ -12,6 +12,7 @@
 #include "esp_lcd_st7701.h"
 #endif
 #include "esp_attr.h"
+#include "esp_cache.h"
 #include "esp_check.h"
 #include "esp_heap_caps.h"
 #include "esp_lcd_mipi_dsi.h"
@@ -25,6 +26,7 @@
 #include "hal/dw_gdma_ll.h"
 #include "sdkconfig.h"
 #include <stdatomic.h>
+#include <string.h>
 #ifdef LAKESHARK_XASH_TDISPLAY
 #include "tdisplay.h"
 enum { LCD_WIDTH = TD_H, LCD_HEIGHT = TD_W };
@@ -32,13 +34,7 @@ enum { LCD_WIDTH = TD_H, LCD_HEIGHT = TD_W };
 #elif defined(LAKESHARK_XASH_LCD7B)
 enum { LCD_WIDTH = LCD7B_WIDTH, LCD_HEIGHT = LCD7B_HEIGHT };
 #define LCD_MHZ 52
-/* The PPA scales in 1/16 steps. Take the largest step that fits and centre the picture. */
-enum {
-    SCALE16_X = LCD_WIDTH * 16 / GAME_WIDTH, SCALE16_Y = LCD_HEIGHT * 16 / GAME_HEIGHT,
-    SCALE16 = SCALE16_X < SCALE16_Y ? SCALE16_X : SCALE16_Y,
-    VIEW_WIDTH = GAME_WIDTH * SCALE16 / 16, VIEW_HEIGHT = GAME_HEIGHT * SCALE16 / 16,
-    VIEW_X = (LCD_WIDTH - VIEW_WIDTH) / 2, VIEW_Y = (LCD_HEIGHT - VIEW_HEIGHT) / 2,
-};
+int game_width = LAKESHARK_RENDER_WIDTH, game_height = LAKESHARK_RENDER_HEIGHT;
 #else
 #define LCD_MHZ CONFIG_LS_GAME_DPI_CLOCK_MHZ
 #include "waveshare43_panel.inc"
@@ -124,6 +120,12 @@ static esp_err_t panel_init(void)
 #endif
 }
 
+static uint16_t *new_frame(int width, int height)
+{
+    return heap_caps_aligned_calloc(CONFIG_CACHE_L2_CACHE_LINE_SIZE, width * height,
+                                    sizeof(uint16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+}
+
 static esp_err_t presenter_init(void)
 {
     // The DSI DMA reads the scanout buffers continuously through its memory port.
@@ -138,10 +140,7 @@ static esp_err_t presenter_init(void)
                         TAG, "panel buffers");
 #endif
     for (unsigned i = 0; i < 2; ++i) {
-        draw_pixels[i] = heap_caps_aligned_calloc(CONFIG_CACHE_L2_CACHE_LINE_SIZE,
-                                                GAME_WIDTH * GAME_HEIGHT,
-                                                sizeof(*draw_pixels[i]),
-                                                MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        draw_pixels[i] = new_frame(GAME_WIDTH, GAME_HEIGHT);
         if (!draw_pixels[i]) return ESP_ERR_NO_MEM;
     }
     const esp_lcd_dpi_panel_event_callbacks_t callbacks = { .on_refresh_done = on_refresh };
@@ -217,10 +216,34 @@ static esp_err_t wait_for_scanout(void)
     return ESP_OK;
 }
 
+#ifdef LAKESHARK_XASH_LCD7B
+/* The PPA scales in 1/16 steps. Take the largest step that fits and centre the picture. */
+static int view_scale16(void)
+{
+    const int x = LCD_WIDTH * 16 / GAME_WIDTH, y = LCD_HEIGHT * 16 / GAME_HEIGHT;
+    return x < y ? x : y;
+}
+
+void game_display_view(int *x, int *y, int *width, int *height)
+{
+    const int scale16 = view_scale16();
+    *width = GAME_WIDTH * scale16 / 16;
+    *height = GAME_HEIGHT * scale16 / 16;
+    *x = (LCD_WIDTH - *width) / 2;
+    *y = (LCD_HEIGHT - *height) / 2;
+}
+
+static unsigned stale_borders;  // scanout buffers that still show the old size around the picture
+#endif
+
 static esp_err_t present_slot(unsigned source)
 {
     esp_err_t status = wait_for_scanout();
     if (status != ESP_OK) return status;
+#ifdef LAKESHARK_XASH_LCD7B
+    int view_x, view_y, view_width, view_height;
+    game_display_view(&view_x, &view_y, &view_width, &view_height);
+#endif
 #ifdef LAKESHARK_XASH_TDISPLAY
     const unsigned back = 0;
 #else
@@ -237,12 +260,13 @@ static esp_err_t present_slot(unsigned source)
 #ifdef LAKESHARK_XASH_TDISPLAY
             .block_offset_x = TD_TOP, .block_offset_y = TD_SIDE,
 #elif defined(LAKESHARK_XASH_LCD7B)
-            .block_offset_x = VIEW_X, .block_offset_y = VIEW_Y,
+            .block_offset_x = view_x, .block_offset_y = view_y,
 #endif
         },
 #ifdef LAKESHARK_XASH_LCD7B
         .rotation_angle = PPA_SRM_ROTATION_ANGLE_180,
-        .scale_x = SCALE16 / 16.0f, .scale_y = SCALE16 / 16.0f, .mode = PPA_TRANS_MODE_BLOCKING,
+        .scale_x = view_scale16() / 16.0f, .scale_y = view_scale16() / 16.0f,
+        .mode = PPA_TRANS_MODE_BLOCKING,
 #else
         .rotation_angle = PPA_SRM_ROTATION_ANGLE_90,
 #ifdef LAKESHARK_XASH_TDISPLAY
@@ -260,6 +284,14 @@ static esp_err_t present_slot(unsigned source)
     // Start on a fresh DMA EOF to stay ahead of the next scan.
     xSemaphoreTake(refresh, 0);
     if (xSemaphoreTake(refresh, pdMS_TO_TICKS(90)) != pdTRUE) return ESP_ERR_TIMEOUT;
+#endif
+#ifdef LAKESHARK_XASH_LCD7B
+    if (stale_borders) {
+        --stale_borders;
+        memset(scanout[back], 0, LCD_WIDTH * LCD_HEIGHT * 2);
+        ESP_RETURN_ON_ERROR(esp_cache_msync(scanout[back], LCD_WIDTH * LCD_HEIGHT * 2,
+                                            ESP_CACHE_MSYNC_FLAG_DIR_C2M), TAG, "clear borders");
+    }
 #endif
     int64_t start = esp_timer_get_time();
     ESP_RETURN_ON_ERROR(ppa_do_scale_rotate_mirror(scaler, &op), TAG, "rotate and scale");
@@ -351,11 +383,31 @@ unsigned game_display_scale_us(void)
 }
 
 #ifdef LAKESHARK_XASH_LCD7B
-void game_display_view(int *x, int *y, int *width, int *height)
+esp_err_t game_display_set_size(int width, int height)
 {
-    *x = VIEW_X;
-    *y = VIEW_Y;
-    *width = VIEW_WIDTH;
-    *height = VIEW_HEIGHT;
+    if (width < 1 || height < 1 || width > LCD_WIDTH || height > LCD_HEIGHT) return ESP_ERR_INVALID_ARG;
+    if (width == game_width && height == game_height) return ESP_OK;
+    if (!display_ready) {
+        game_width = width;
+        game_height = height;
+        return ESP_OK;
+    }
+    uint16_t *next[2] = {new_frame(width, height), new_frame(width, height)};
+    if (!next[0] || !next[1] || xSemaphoreTake(presenter_idle, pdMS_TO_TICKS(120)) != pdTRUE) {
+        const bool memory = !next[0] || !next[1];
+        heap_caps_free(next[0]);
+        heap_caps_free(next[1]);
+        return memory ? ESP_ERR_NO_MEM : ESP_ERR_TIMEOUT;
+    }
+    // The presenter has finished with the old frames and waits for the next one.
+    for (unsigned i = 0; i < 2; ++i) {
+        heap_caps_free(draw_pixels[i]);
+        draw_pixels[i] = next[i];
+    }
+    game_width = width;
+    game_height = height;
+    stale_borders = 2;
+    xSemaphoreGive(presenter_idle);
+    return ESP_OK;
 }
 #endif

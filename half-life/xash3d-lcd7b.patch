@@ -422,7 +422,7 @@ index 1df2cf33..2b7781b1 100644
  //
  // cl_render.c
 diff --git a/engine/client/dll_int/cl_game.c b/engine/client/dll_int/cl_game.c
-index b62dec37..b0d10b43 100644
+index b62dec37..e231d78e 100644
 --- a/engine/client/dll_int/cl_game.c
 +++ b/engine/client/dll_int/cl_game.c
 @@ -1224,6 +1224,14 @@ static qboolean CL_LoadHudSprite( const char *szSpriteName, model_t *m_pSprite,
@@ -440,7 +440,19 @@ index b62dec37..b0d10b43 100644
  	fs_offset_t size;
  	byte *buf = FS_LoadFile( szSpriteName, &size, false );
  	if( buf == NULL )
-@@ -3926,6 +3934,10 @@ static model_t *pfnStudio_Mod_ForName( const char *name, int crash )
+@@ -1648,6 +1656,11 @@ int GAME_EXPORT CL_GetScreenInfo( SCREENINFO *pscrinfo )
+ 	qboolean apply_scale_factor = false; // we don't want floating point inaccuracies
+ 	float scale_factor = hud_scale.value;
+ 
++#if LAKESHARK_XASH_LCD7B // 0: at least 320 columns, and no more than 640 on this small panel
++	if( !scale_factor )
++		scale_factor = refState.width < 320 ? refState.width / 320.0f : refState.width > 640 ? refState.width / 640.0f : 1.0f;
++#endif
++
+ 	if( FBitSet( hud_fontscale.flags, FCVAR_CHANGED ))
+ 	{
+ 		CL_FreeFont( &cls.creditsFont );
+@@ -3926,6 +3939,10 @@ static model_t *pfnStudio_Mod_ForName( const char *name, int crash )
  
  static void *pfnStudio_Mod_Extradata( model_t *mod )
  {
@@ -474,10 +486,18 @@ index 9cc5cf05..6ad24594 100644
  		Host_Error( "%s: unknown type %d\n", __func__, type );
  
 diff --git a/engine/client/input/in_keys.c b/engine/client/input/in_keys.c
-index 82f733b2..b76c3588 100644
+index 82f733b2..2dd5c914 100644
 --- a/engine/client/input/in_keys.c
 +++ b/engine/client/input/in_keys.c
-@@ -525,7 +525,7 @@ Autocomplete for bind command
+@@ -282,6 +282,7 @@ void GAME_EXPORT Key_SetBinding( int keynum, const char *binding )
+ 
+ 	// allocate memory for new binding
+ 	keys[keynum].binding = copystring( binding );
++	xash_settings_changed();
+ }
+ 
+ 
+@@ -525,7 +526,7 @@ Autocomplete for bind command
  qboolean Cmd_GetKeysList( const char *s, char *completedname, int length, qboolean print_suggestions )
  {
  	size_t i, numkeys;
@@ -646,7 +666,7 @@ index 3179c79d..da9a9b9f 100644
  =============
  COM_FreeFile
 diff --git a/engine/common/common.h b/engine/common/common.h
-index 7db72247..6a609282 100644
+index 7db72247..a11717b6 100644
 --- a/engine/common/common.h
 +++ b/engine/common/common.h
 @@ -128,9 +128,24 @@ typedef enum instance_e
@@ -674,7 +694,7 @@ index 7db72247..6a609282 100644
  #define MAX_PRINT_MSG         8192 // how many symbols can handle single call of Con_Printf or Con_DPrintf
  #define MAX_TOKEN             2048 // parse token length
  #define MAX_USERMSG_LENGTH    2048 // don't modify it's relies on a client-side definitions
-@@ -581,6 +596,9 @@ void Host_ShutdownWithReason( const char *reason );
+@@ -581,10 +596,18 @@ void Host_ShutdownWithReason( const char *reason );
  int EXPORT Host_Main( int argc, char **argv, const char *progname, int bChangeGame, pfnChangeGame func );
  void Host_EndGame( qboolean abort, const char *message, ... ) FORMAT_CHECK( 2 );
  void Host_AbortCurrentFrame( void ) NORETURN;
@@ -684,7 +704,16 @@ index 7db72247..6a609282 100644
  void Host_WriteServerConfig( const char *name );
  void Host_WriteOpenGLConfig( void );
  void Host_WriteVideoConfig( void );
-@@ -627,6 +645,7 @@ void SV_Shutdown( const char *finalmsg );
+ void Host_WriteConfig( void );
++#if LAKESHARK_XASH_LCD7B // power is cut rather than the game left, so save early
++void xash_settings_changed( void );
++#else
++static inline void xash_settings_changed( void ) { }
++#endif
+ void Host_Error( const char *error, ... ) FORMAT_CHECK( 1 ) NORETURN;
+ void Host_ValidateEngineFeatures( uint32_t mask, uint32_t features );
+ void Host_Frame( double time );
+@@ -627,6 +650,7 @@ void SV_Shutdown( const char *finalmsg );
  void SV_ShutdownFilter( void );
  void Host_ServerFrame( void );
  qboolean SV_Active( void );
@@ -692,6 +721,20 @@ index 7db72247..6a609282 100644
  
  /*
  ==============================================================
+diff --git a/engine/common/cvar.c b/engine/common/cvar.c
+index 40372df4..e511701e 100644
+--- a/engine/common/cvar.c
++++ b/engine/common/cvar.c
+@@ -339,6 +339,9 @@ static void Cvar_Changed( convar_t *var )
+ 	if( FBitSet( var->flags, FCVAR_VIDRESTART ))
+ 		host.renderinfo_changed = true;
+ 
++	if( FBitSet( var->flags, FCVAR_ARCHIVE|FCVAR_RENDERINFO ))
++		xash_settings_changed();
++
+ 	if( !Q_strcmp( var->name, "sv_cheats" ))
+ 		host.allow_cheats = Q_atoi( var->string );
+ }
 diff --git a/engine/common/host_state.c b/engine/common/host_state.c
 index 0a962021..ce63e22c 100644
 --- a/engine/common/host_state.c

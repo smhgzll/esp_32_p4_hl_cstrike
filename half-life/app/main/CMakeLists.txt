@@ -1226,6 +1226,7 @@ if(NOT mp3 STREQUAL "")
 endif()
 if(LAKESHARK_XASH_LCD7B)
     target_compile_definitions(${COMPONENT_LIB} PRIVATE LAKESHARK_XASH_LCD7B=1
+        "DEFAULT_FULLSCREEN=\"0\""
         LAKESHARK_MODULES_ID=0x${LAKESHARK_MODULES_ID})
     # Unpacking a server's sign-on takes up to 2.3 MB: let that push models out of memory too.
     set_source_files_properties(${bzip2_sources} PROPERTIES COMPILE_DEFINITIONS "BZ_NO_STDIO=1;malloc=xash_engine_malloc")

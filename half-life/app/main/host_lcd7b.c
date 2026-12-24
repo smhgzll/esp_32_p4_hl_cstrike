@@ -305,20 +305,12 @@ static void run_game(void)
     enum { MAX_ARGS = 80 };
     static char *args[MAX_ARGS + 1] = {
         "xash", "-console", "-noch", "-noip6", "-nointro", "-ref", "soft",
-        "-width", STRING(LAKESHARK_RENDER_WIDTH), "-height", STRING(LAKESHARK_RENDER_HEIGHT),
         // Mix past slow frames; the default 0.12 s leaves gaps on any longer one.
         "+_snd_mixahead", "0.3",
         // The menu's pictures are released during a game.
         "+ui_renderworld", "1",
-#if LAKESHARK_RENDER_WIDTH == 200
-        "+hud_scale_minimal_width", "320", "+hud_scale", "0.625",
-#elif LAKESHARK_RENDER_WIDTH == 256
-        "+hud_scale_minimal_width", "320", "+hud_scale", "0.8",
-#elif LAKESHARK_RENDER_WIDTH == 1024
-        "+hud_scale", "1.6",
-#else
-        "+hud_scale", "1",
-#endif
+        // The scale itself follows the picture size, see CL_GetScreenInfo.
+        "+hud_scale_minimal_width", "320",
     };
     int count = 0;
     while (args[count]) ++count;

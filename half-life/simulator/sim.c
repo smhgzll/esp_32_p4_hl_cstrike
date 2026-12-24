@@ -507,6 +507,7 @@ void esp_elf_deinit(esp_elf_t *elf)
 
 /* ---- Panel, card, speaker, Wi-Fi */
 
+int game_width = LAKESHARK_RENDER_WIDTH, game_height = LAKESHARK_RENDER_HEIGHT;
 static uint16_t *draw[2];
 static int drawing;
 static unsigned frames;
@@ -522,6 +523,19 @@ esp_err_t game_display_init(void)
         if (!heap_caps_aligned_alloc(128, LCD7B_WIDTH * LCD7B_HEIGHT * 2, MALLOC_CAP_SPIRAM)) return ESP_ERR_NO_MEM;
     for (int i = 0; i < 2; ++i)
         if (!(draw[i] = heap_caps_aligned_alloc(128, GAME_WIDTH * GAME_HEIGHT * 2, MALLOC_CAP_SPIRAM))) return ESP_ERR_NO_MEM;
+    return ESP_OK;
+}
+esp_err_t game_display_set_size(int width, int height)
+{
+    if (draw[0]) {
+        uint16_t *next[2];
+        for (int i = 0; i < 2; ++i) next[i] = heap_caps_aligned_alloc(128, width * height * 2, MALLOC_CAP_SPIRAM);
+        for (int i = 0; i < 2; ++i) heap_caps_free(next[0] && next[1] ? draw[i] : next[i]);
+        if (!next[0] || !next[1]) return ESP_ERR_NO_MEM;
+        memcpy(draw, next, sizeof(draw));
+    }
+    game_width = width;
+    game_height = height;
     return ESP_OK;
 }
 uint16_t *game_display_buffer(void) { return draw[drawing]; }
@@ -599,29 +613,49 @@ esp_err_t waveshare_p4_audio_write(waveshare_p4_audio *audio, const int16_t *pcm
 }
 void waveshare_p4_audio_close(waveshare_p4_audio *audio) { if (audio && audio->file) fclose(audio->file), audio->file = NULL; }
 
+/* Always connected when SIM_IP is set (tests in a network namespace). Otherwise a radio with three networks to
+   try the menu with: the password of the secured ones is "password", and an answer takes a second. */
+static char wifi_ssid[33];
+static int wifi_reason;
+static int64_t wifi_joined, wifi_scanned = -1;
 esp_err_t wifi_link_start(const char *config) { (void)config; return ESP_OK; }
 void wifi_link_get(wifi_link_status *status)
 {
     memset(status, 0, sizeof(*status));
-    const char *address = setting("SIM_IP", "");
-    status->state = *address ? WIFI_LINK_CONNECTED : WIFI_LINK_IDLE;
+    const bool answered = esp_timer_get_time() - wifi_joined > 1000000;
+    const char *address = setting("SIM_IP", wifi_ssid[0] && answered && !wifi_reason ? "192.168.1.20" : "");
+    status->state = *address ? WIFI_LINK_CONNECTED : wifi_ssid[0] ? WIFI_LINK_CONNECTING : WIFI_LINK_IDLE;
+    snprintf(status->ssid, sizeof(status->ssid), "%s", wifi_ssid[0] ? wifi_ssid : *address ? "simulator" : "");
+    if (answered) status->reason = wifi_reason;
     if (!*address) return;
-    snprintf(status->ssid, sizeof(status->ssid), "simulator");
     snprintf(status->address, sizeof(status->address), "%s", address);
     unsigned a, b, c;
     if (sscanf(address, "%u.%u.%u", &a, &b, &c) == 3) status->broadcast = a | b << 8 | c << 16 | 255u << 24;
     status->rssi = -50;
 }
-esp_err_t wifi_link_join(const char *ssid, const char *password, bool save) { (void)ssid, (void)password, (void)save; return ESP_FAIL; }
-void wifi_link_leave(bool forget) { (void)forget; }
-esp_err_t wifi_link_scan(void) { return ESP_OK; }
+esp_err_t wifi_link_join(const char *ssid, const char *password, bool save)
+{
+    (void)save;
+    snprintf(wifi_ssid, sizeof(wifi_ssid), "%s", ssid);
+    wifi_reason = !strcmp(ssid, "Cafe") || !strcmp(password, "password") ? 0 : 15;
+    wifi_joined = esp_timer_get_time();
+    return ESP_OK;
+}
+void wifi_link_leave(bool forget) { (void)forget; wifi_ssid[0] = 0; }
+esp_err_t wifi_link_scan(void) { wifi_scanned = esp_timer_get_time(); return ESP_OK; }
 int wifi_link_scan_results(wifi_link_network *out, int max)
 {
-    if (max < 1) return 0;
-    out[0] = (wifi_link_network){"simulator", -50, true};
-    return 1;
+    static const wifi_link_network list[] = {{"simulator", -48, true}, {"A longer network name", -67, true}, {"Cafe", -81, false}};
+    if (wifi_scanned >= 0 && esp_timer_get_time() - wifi_scanned < 1000000) return -1;
+    if (wifi_scanned < 0) return 0;
+    const int count = max < 3 ? max : 3;
+    memcpy(out, list, count * sizeof(*list));
+    return count;
 }
-const char *wifi_link_state_name(wifi_link_state state) { return state == WIFI_LINK_CONNECTED ? "connected" : "idle"; }
+const char *wifi_link_state_name(wifi_link_state state)
+{
+    return state == WIFI_LINK_CONNECTED ? "connected" : state == WIFI_LINK_CONNECTING ? "connecting" : "idle";
+}
 
 /* ---- Input. Each stdin line is a line on the serial console; lines with ! drive the simulator itself. */
 

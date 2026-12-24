@@ -581,6 +581,76 @@ static inline pixel_t R_LightPixel( pixel_t source, int light )
     })
 
 
+def resizable_screen(output):
+    """Let the host change the size between two frames (set_mode in video_esp32.c)."""
+    blit = output / "r_glblit.c"
+    adapt(blit, blit, {
+        "\tR_InitCaches();\n\n\tif( swblit.rotate )": "\tif( swblit.rotate )",
+        "\tif( d_pzbuffer )\n\t\tfree( d_pzbuffer );\n": "\tR_ReleaseScreen();\n\tR_InitCaches();\n",
+        "\tif( vid.buffer )\n\t\tfree( vid.buffer );\n": "",
+        "sizeof( pixel_t ), 0 );\n\n\treturn true;": """sizeof( pixel_t ), 0 );
+	if( !d_pzbuffer || !vid.buffer )
+		gEngfuncs.Host_Error( "Not enough memory for a picture of %d x %d\\n", vid.width, vid.height );
+
+	return true;""",
+        "\tif( !buffer || gpGlobals->width != vid.width || gpGlobals->height != vid.height )\n\t{": """\tif( !buffer || gpGlobals->width != vid.width || gpGlobals->height != vid.height )
+	{
+		// changed during this frame, R_BeginFrame starts the next one with the new size
+		if( buffer ) return;""",
+        "static qboolean R_AllocScreen( void )\n{": """void R_ReleaseSurfaceCache( void );
+
+// The next frame allocates them again, in the size of that time.
+void R_ReleaseScreen( void )
+{
+	free( d_pzbuffer );
+	free( vid.buffer );
+	d_pzbuffer = NULL;
+	vid.buffer = NULL;
+	R_ReleaseSurfaceCache();
+}
+
+void R_CheckScreenSize( void )
+{
+	if( !vid.buffer || gpGlobals->width != vid.width || gpGlobals->height != vid.height )
+		R_AllocScreen();
+}
+
+static qboolean R_AllocScreen( void )
+{""",
+    })
+    main = output / "r_main.c"
+    adapt(main, main, {
+        "void GAME_EXPORT R_BeginFrame( qboolean clearScene )\n{": """void R_CheckScreenSize( void );
+
+void GAME_EXPORT R_BeginFrame( qboolean clearScene )
+{
+	R_CheckScreenSize();""",
+    })
+    surface = output / "r_surf.c"
+    adapt(surface, surface, {
+        """		size = SURFCACHE_SIZE_AT_320X240 * 2;
+
+		pix = vid.width * vid.height * 2;
+		if( pix > 64000 )
+			size += ( pix - 64000 ) * 3;
+""": "\t\tsize = xash_surface_cache_size( vid.width, vid.height );\n",
+        "\tint size;\n\tint pix;\n": "\tint size;\n",
+        "static void R_ResizeSurfaceCache( int size )\n{": """void R_ReleaseSurfaceCache( void )
+{
+	if( !sc_base )
+		return;
+	D_FlushCaches();
+	Mem_Free( sc_base );
+	sc_base = sc_rover = NULL;
+}
+
+static void R_ResizeSurfaceCache( int size )
+{""",
+        "void D_FlushCaches( void )\n{\n": "void D_FlushCaches( void )\n{\n\tif( !sc_base )\n\t\treturn;\n",
+        "\tls_base_surface_cache = size;\n": "\tls_base_surface_cache = size;\n\tls_checked_surface_cache = false;\n",
+    })
+
+
 def textures_on_demand(output):
     """The host may drop a map's texture (model_cache_esp32.c). Ask for it before its pixels are read."""
     header = output / "r_local.h"
@@ -2305,6 +2375,7 @@ def main():
         compact_textures(root / "ref/soft/r_image.c", output / "r_image.c")
         if args.low_memory >= 3:
             textures_on_demand(output)
+            resizable_screen(output)
         compact_resample = compact_texture_resampling(root / "ref/common/ref_image.c", output / "ref_image.c")
     for directory in (root / "ref/soft", root / "ref/common"):
         sources = sorted(directory.glob("*.c"))

@@ -14,6 +14,9 @@
 #include "xash_esp32.h"
 #include "waveshare_p4_sd.h"
 #include "profile_esp32.h"
+#ifdef LAKESHARK_XASH_LCD7B
+#include "lcd7b_esp32.h"
+#endif
 #include <inttypes.h>
 #include <stdatomic.h>
 
@@ -422,6 +425,99 @@ qboolean R_Init_Video(ref_graphic_apis_t type)
 
 void R_Free_Video(void) { }
 
+#ifdef LAKESHARK_XASH_LCD7B
+// In the order of the menu's list.
+static vidmode_t modes[] = {
+    {"200 x 120", 200, 120},
+    {"256 x 144", 256, 144},
+    {"256 x 150 (full screen)", 256, 150},
+    {"320 x 192", 320, 192},
+    {"400 x 240", 400, 240},
+    {"512 x 300 (full screen)", 512, 300},
+    {"1024 x 600 (native, slow)", 1024, 600},
+};
+
+/* The renderer's own formula with a limit: more would not leave room for a map at 1024 x 600. */
+int xash_surface_cache_size(int width, int height)
+{
+    const int above = width * height * 2 - 64000, size = 448 * 1024 + (above > 0 ? above * 3 : 0);
+    return size < 2 * 1024 * 1024 ? size : 2 * 1024 * 1024;
+}
+
+static int find_mode(int width, int height)
+{
+    for (int i = 0; i < (int)ARRAYSIZE(modes); ++i)
+        if (modes[i].width == width && modes[i].height == height) return i;
+    return -1;
+}
+
+int R_MaxVideoModes(void) { return ARRAYSIZE(modes); }
+vidmode_t *R_GetVideoMode(int mode)
+{
+    return mode >= 0 && mode < (int)ARRAYSIZE(modes) ? &modes[mode] : NULL;
+}
+
+void xash_ref_R_ReleaseScreen(void);  // compile_ref_soft.py
+
+static rserr_t set_mode(int index)
+{
+    const int width = modes[index].width, height = modes[index].height;
+    const int old_width = GAME_WIDTH, old_height = GAME_HEIGHT;
+    const bool resized = width != old_width || height != old_height;
+    if (resized && ref.initialized) {
+        // The renderer allocates its picture, depth buffer and surface cache at the next frame.
+        // See now whether they will fit beside the display's two frames.
+        xash_ref_R_ReleaseScreen();
+        const size_t frame = width * height * sizeof(uint16_t) + 64;
+        const size_t needs[3] = {xash_surface_cache_size(width, height) + 16 * 1024, frame, frame};
+        void *spare[3];
+        bool fits = true;
+        for (int i = 0; i < 3; ++i) {
+            xash_make_room(needs[i]);
+            fits &= (spare[i] = heap_caps_malloc(needs[i], MALLOC_CAP_SPIRAM)) != NULL;
+        }
+        xash_make_room(2 * frame + 256 * 1024);
+        const esp_err_t set = fits ? game_display_set_size(width, height) : ESP_ERR_NO_MEM;
+        for (int i = 0; i < 3; ++i) heap_caps_free(spare[i]);
+        if (set != ESP_OK) {
+            Con_Printf(S_ERROR "Can't change to %d x %d: %s\n", width, height,
+                       set == ESP_ERR_NO_MEM ? "not enough memory" : esp_err_to_name(set));
+            return rserr_invalid_context;
+        }
+    } else if (game_display_set_size(width, height) != ESP_OK) {
+        return rserr_invalid_context;
+    }
+    if (resized) lcd7b_cursor_resized((float)width / old_width, (float)height / old_height);
+    Cvar_SetValue("vid_mode", index);
+    R_SaveVideoMode(width, height, width, height, false);
+    return rserr_ok;
+}
+
+qboolean VID_SetMode(void)
+{
+    // `width` and `height` come from video.cfg at the start, or from the console.
+    int index = find_mode(window_width.value, window_height.value);
+    if (index < 0) index = find_mode(GAME_WIDTH, GAME_HEIGHT);
+    // Without the memory for it, stay as we are: this must not fail.
+    if (set_mode(index) != rserr_ok) R_SaveVideoMode(GAME_WIDTH, GAME_HEIGHT, GAME_WIDTH, GAME_HEIGHT, false);
+    return true;
+}
+
+rserr_t R_ChangeDisplaySettings(int width, int height, window_mode_t mode)
+{
+    (void)mode;
+    const int index = find_mode(width, height);
+    if (index < 0) {
+        Con_Printf("The sizes are:\n");
+        for (int i = 0; i < (int)ARRAYSIZE(modes); ++i) Con_Printf("%d: %s\n", i, modes[i].desc);
+        return rserr_invalid_mode;
+    }
+    // VID_CheckChanges calls VID_SetMode between two frames; the menu can call this during one.
+    Cvar_DirectSetValue(&window_width, width);
+    Cvar_DirectSetValue(&window_height, height);
+    return rserr_ok;
+}
+#else
 qboolean VID_SetMode(void)
 {
     R_SaveVideoMode(GAME_WIDTH, GAME_HEIGHT, GAME_WIDTH, GAME_HEIGHT, false);
@@ -437,6 +533,7 @@ rserr_t R_ChangeDisplaySettings(int width, int height, window_mode_t mode)
 
 int R_MaxVideoModes(void) { return 0; }
 struct vidmode_s *R_GetVideoMode(int mode) { (void)mode; return NULL; }
+#endif
 void *GL_GetProcAddress(const char *name) { (void)name; return NULL; }
 void GL_UpdateSwapInterval(void) { }
 int GL_SetAttribute(int attr, int val) { (void)attr; (void)val; return -1; }

@@ -57,8 +57,36 @@ if(NOT CMAKE_SCRIPT_MODE_FILE)
         "void OnActivateEntry( int line ) override;\n\tvoid OnDeleteEntry( int line ) override;")
     menu_adapt("menus/LoadGame.cpp" "void CMenuSavesListModel::OnDeleteEntry( int line )"
         "void CMenuSavesListModel::OnActivateEntry( int line )\n{\n\tif( IsValidIndex( line ) && !parent->IsSaveMode() ) parent->LoadGame();\n}\n\nvoid CMenuSavesListModel::OnDeleteEntry( int line )")
+    if("$ENV{LAKESHARK_XASH_LCD7B}" STREQUAL "ON")
+        menu_adapt("menus/Configuration.cpp" "class CMenuOptions: public CMenuFramework"
+            "void UI_WiFi_Menu( void );\nvoid UI_Board_Menu( void );\n\nclass CMenuOptions: public CMenuFramework")
+        menu_adapt("menus/Configuration.cpp" "AddButton( L( \"Update\" ), L( \"Check for updates\" ),\n\t\tPC_UPDATE, msgBox.MakeOpenEvent(), QMF_NOTIFY );"
+            "AddButton( L( \"Wi-Fi\" ), L( \"Join a wireless network\" ),\n\t\tstatic_cast<EDefaultBtns>( -1 ), UI_WiFi_Menu, QMF_NOTIFY );\n\tAddButton( L( \"Board\" ), L( \"Backlight, speaker, touch and keyboard\" ),\n\t\tstatic_cast<EDefaultBtns>( -1 ), UI_Board_Menu, QMF_NOTIFY );")
+        # One renderer and one panel: only the size is left to choose. The items stay, their callbacks need the page.
+        menu_adapt("menus/VideoModes.cpp" "\tAddItem( vsync );\n"
+            "\tAddItem( vsync );\n\trenderers.Hide();\n\twindowMode.Hide();\n\tvsync.Hide();\n")
+        # The software renderer has no buffer objects and detail textures. The HUD follows the picture size by
+        # itself (CL_GetScreenInfo). The rows left over move up into the gap.
+        menu_adapt("menus/VideoOptions.cpp" "\tAddItem( hudscale );\n"
+            "\tAddItem( hudscale );\n\thudscale.Hide();\n\tvbo.Hide();\n\tdetailtex.Hide();\n\tswwater.SetCoord( 72, 460 );\n\toverbright.SetCoord( 72, 510 );\n\tfiltering.SetCoord( 72, 560 );\n")
+        menu_adapt("menus/VideoOptions.cpp" "\thudscale.WriteCvar();\n" "")
+        # A dialog that closes with Enter leaves its field without an event: the keyboard on the screen would stay,
+        # and a page is not laid out again while text is typed (on phones the system keyboard resizes the window).
+        menu_adapt("controls/BaseWindow.cpp" "\tEnableTransition( ANIM_CLOSING );"
+            "\tif( uiStatic.textInput ) UI_EnableTextInput( false );\n\tEnableTransition( ANIM_CLOSING );")
+        menu_adapt("BaseMenu.cpp" "\tif( uiStatic.textInput )\n\t{\n\t\tuiStatic.menu.InputMethodResized();\n\n\t\treturn 0;\n\t}\n" "")
+        menu_adapt("menus/ServerBrowser.cpp" "menu_internetgames->askPassword.Show();"
+            "menu_internetgames->askPassword.Show();\n\t\t\tmenu_internetgames->askPassword.SetCursorToItem( menu_internetgames->password );")
+        # 40 is meant for a screen of 768 lines, here it can be a quarter of the picture.
+        menu_adapt("controls/Field.cpp" "ScreenHeight - m_scSize.h - 40 )" "ScreenHeight - m_scSize.h - 40 * uiStatic.scaleY )")
+        list(APPEND sources "${CMAKE_CURRENT_LIST_DIR}/lcd7b_wifi.cpp" "${CMAKE_CURRENT_LIST_DIR}/lcd7b_board.cpp")
+    endif()
+endif()
+if("$ENV{LAKESHARK_XASH_LCD7B}" STREQUAL "ON")
+    set(menu_requires wifi_link)
 endif()
 idf_component_register(SRCS ${sources}
+    PRIV_REQUIRES ${menu_requires}
     PRIV_INCLUDE_DIRS "${menu}" "${menu}/miniutl" "${menu}/font"
         "${menu}/controls" "${menu}/menus" "${menu}/model"
         "${menu}/sdk_includes/public" "${menu}/sdk_includes/common"

@@ -34,6 +34,7 @@ uint64_t xash_profile_total(enum xash_phase phase);
 void xash_profile_memory(unsigned char mode);
 void *xash_profile_alloc_buffer(size_t size, int depth);
 int xash_profile_surface_cache_size(int size);
+int xash_surface_cache_size(int width, int height);  // LCD-7B
 void xash_profile_request_surface_cache(unsigned char size_mib);
 int xash_profile_surface_cache_changed(void);
 extern unsigned xash_surface_cache_hits, xash_surface_cache_rebuilds;

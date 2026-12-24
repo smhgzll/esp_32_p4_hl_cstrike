@@ -178,7 +178,13 @@ static struct {
     float move_x, move_y;      // for the game, since the last Platform_MouseMove
     float x, y;                // cursor in game pixels
     VGUI_DefaultCursor cursor;
-} mouse = {.x = GAME_WIDTH / 2, .y = GAME_HEIGHT / 2, .cursor = dc_arrow};
+} mouse = {.x = LAKESHARK_RENDER_WIDTH / 2, .y = LAKESHARK_RENDER_HEIGHT / 2, .cursor = dc_arrow};
+
+void lcd7b_cursor_resized(float scale_x, float scale_y)
+{
+    mouse.x *= scale_x;
+    mouse.y *= scale_y;
+}
 
 static void mouse_motion(void)
 {
@@ -445,9 +451,31 @@ bool xash_audio_muted(void) { return atomic_load_explicit(&muted, memory_order_r
 void xash_set_audio_muted(bool value) { atomic_store_explicit(&muted, value, memory_order_relaxed); }
 void xash_mute_session(void) { xash_set_audio_muted(true); }
 
+/* The board is switched off, not left: write what was changed while still in the menu or the console.
+   Not in the middle of a game, where writing to the card would stop the picture for a moment. */
+static double settings_changed;
+
+void xash_settings_changed(void) { settings_changed = host.realtime; }
+
+static void save_settings(void)
+{
+    static bool started;
+    if (!started) {  // the changes so far came from the files themselves
+        started = true;
+        settings_changed = 0;
+    }
+    if (!settings_changed || host.realtime - settings_changed < 1.0) return;
+    if (cls.key_dest == key_game || (cls.state != ca_active && cls.state != ca_disconnected)) return;
+    settings_changed = 0;
+    Host_WriteConfig();
+    Host_WriteVideoConfig();
+    Touch_WriteConfig();
+}
+
 /* Called at the start of each input frame of the client. */
 void xash_input_frame(void)
 {
+    save_settings();
     static unsigned brightness, volume = ~0u;
     if (xash_brightness() != brightness) {
         brightness = xash_brightness();
