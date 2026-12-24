@@ -1,6 +1,7 @@
 # Tests of the LCD-7B build
 
-**Nothing has run on the board yet, so there are no measured frame rates.** The tests below ran on 24 December 2026 in the
+**On the board, only the start has run so far (see [below](#first-session-on-the-board)), so there are no measured frame
+rates.** The tests below ran on 24 December 2026 in the
 [PC simulation](../../half-life/simulator/README.md): the firmware's own sources, compiled for 32-bit x86, with ESP-IDF's
 memory allocator and exactly the memory the firmware leaves free. It shows crashes, wrong pictures and what doesn't fit.
 It cannot show speed, and the drivers are not part of it.
@@ -63,6 +64,11 @@ The client tells the truth about itself: its name starts with `[Xash3D]` and it 
 clients that are not Valve's. This port does nothing to avoid that.
 
 ## First session on the board
+
+**24 December 2026, commit 5852ff4:** flashed at 921600 baud, all hashes verified. The serial log shows chip v3.2, 32 MB
+PSRAM at 250 MHz with its memory test passed, 24,947 KB of it free, the panel driver started, the microSD mounted at
+40 MHz, and after 1.8 s the message "No game files". That is as far as it goes without a game. The picture on the panel
+was not checked. "Incorrect size of core dump image" in the log is left over from the previous firmware and harmless.
 
 Needs the board, a card with your own game files, a keyboard and a mouse. Save the present firmware first (see the
 [guide](README.md#build)). Do the steps in this order and stop at the first one that fails; keep the serial log.

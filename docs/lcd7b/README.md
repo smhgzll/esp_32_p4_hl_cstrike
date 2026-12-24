@@ -4,7 +4,7 @@ Half-Life (campaign and deathmatch) and a Counter-Strike 1.6 client for the **Wa
 Everything runs on the board: game, prediction, rendering, sound and input. It joins Xash3D and GoldSrc servers over
 Wi-Fi.
 
-> **State on 24 December 2026: builds, not yet run on the board.** Everything was tested on a PC with the firmware's
+> **State on 24 December 2026: starts on the board, no game has run there yet.** Everything else was tested on a PC with the firmware's
 > own sources and the board's memory limits ([TESTS.md](TESTS.md)). Speed on the board is unknown until it is measured.
 
 ## What you need
