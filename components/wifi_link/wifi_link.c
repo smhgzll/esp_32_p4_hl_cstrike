@@ -89,7 +89,18 @@ static esp_err_t start_radio(void)
     }
     set_state(WIFI_LINK_STARTING);
     station = esp_netif_create_default_wifi_sta();
-    const wifi_init_config_t config = WIFI_INIT_CONFIG_DEFAULT();
+    // The buffers are taken from the ESP32-C6's memory, not from ours. The defaults are chosen for a chip with PSRAM
+    // (16 fixed buffers each way, 1.6 KB apiece), and the C6 has none: its largest free block shrank to 800 bytes, and
+    // it silently dropped every longer packet. These are the C6's own defaults.
+    wifi_init_config_t config = WIFI_INIT_CONFIG_DEFAULT();
+    config.static_rx_buf_num = 10;
+    config.dynamic_rx_buf_num = 32;
+    config.rx_ba_win = 6;
+    config.tx_buf_type = 1;  // allocated for each packet
+    config.static_tx_buf_num = 0;
+    config.dynamic_tx_buf_num = 32;
+    config.cache_tx_buf_num = 0;
+    config.feature_caps &= ~(uint64_t)CONFIG_FEATURE_CACHE_TX_BUF_BIT;
     esp_err_t result = esp_wifi_init(&config);
     if (result == ESP_OK) result = esp_wifi_set_storage(WIFI_STORAGE_RAM);
     if (result == ESP_OK) result = esp_wifi_set_mode(WIFI_MODE_STA);
@@ -134,8 +145,8 @@ static void join(const request_t *request)
 
 static void scan(void)
 {
-    // The strongest come first. More do not fit into one packet of the ESP32-C6: with 13 the answer arrived, with 19
-    // it never did, and the list stayed empty.
+    // The strongest come first. A longer answer needs more memory in the ESP32-C6: before start_radio() left it enough,
+    // an answer with 13 arrived, one with 19 never did, and the list stayed empty. More than 12 were not tried since.
     enum { ONE_PACKET = 12 };
     uint16_t count = ONE_PACKET;
     wifi_ap_record_t *records = NULL;

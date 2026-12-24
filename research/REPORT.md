@@ -13,7 +13,9 @@
   can issue. The way for that exists (the Steam broker) but has not been tried with a real account.
 - **Half-Life is playable on the board.** Measured on 24 December 2026: 29 to 42 frames per second at 256x150, 34 at
   200x120, 15 at 512x300, with display, sound and USB but no network ([numbers](../docs/lcd7b/TESTS.md#first-session-on-the-board)).
-  Counter-Strike and network games have not been measured there.
+- **It plays on a real server over Wi-Fi.** On the same day the board joined Valve's server on a PC in the same network,
+  with a second player: 43 to 58 frames per second on `crossfire` and no lost packets in the minute measured.
+  Counter-Strike has not been measured on the board.
 
 How sure a statement is: **source** = read in the code, **simulated** = ran on a PC with the firmware's sources and the
 board's memory limits, **author** = published by someone else and not repeated, **estimate** = calculated.
@@ -102,7 +104,7 @@ happened within the first five changes. The client now reconnects by itself when
 | Seven picture sizes, changed while playing | works | simulated |
 | USB keyboard, mouse, gamepad, hub | written | **not run**; mouse decoder tested on a PC |
 | Touch controls | written | menu simulated, **not run** on the panel |
-| Wi-Fi | written; the parts come from P4-DOS, where they ran on this board | page simulated, **not run** |
+| Wi-Fi | written; the parts come from P4-DOS, where they ran on this board | joins a network and a server on the board |
 | Sound with position | works | simulated up to the codec |
 | Performance overlay, crash dumps | written | overlay simulated, dumps **not run** |
 | Voice chat, local Counter-Strike server, bots | not built | |
@@ -171,7 +173,7 @@ instructions come last: at small sizes most of the time is not spent on pixels.
 
 ## 7. Open questions
 
-1. Speed on the board, and what Wi-Fi, sound and display cost.
+1. Speed on the board with many players, and in Counter-Strike.
 2. Keyboard and mouse together through a hub: the port runs at full speed for that, untested.
 3. A real Steam ticket through the broker, and which public servers then accept the client.
 4. Memory on full servers. Eight different player models at once leave 7 MB free on `de_dust2`; 32 players and servers

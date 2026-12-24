@@ -47,8 +47,13 @@ On-chip supplies: channel 3 gives the DSI interface 2.5 V, channel 4 the card an
 | No battery clock | starts the clock at the newest saved game | [source] |
 
 The C6 firmware and the host library must match. This port uses esp_hosted 1.4.7 and never writes to the C6. P4-DOS found
-24 networks on the test board with the same version; joining a network with it has not been tried **[open]**. If Wi-Fi
-fails there, compare with esp_hosted 1.4.0, which the SDR7B firmware uses.
+24 networks on the test board with the same version, and this port joins one and plays on a server **[board]**.
+
+**The host chooses the C6's Wi-Fi buffers, and they come out of the C6's own memory.** On a board with PSRAM the default
+is 16 fixed buffers each way, about 50 KB, which the C6 cannot spare with the 1.5.4 firmware: it then silently drops every
+packet longer than 773 bytes (IP), and small pings still work. `start_radio()` in
+[wifi_link.c](../../components/wifi_link/wifi_link.c) asks for the C6's own defaults instead. To check, `ping -s 1472`
+the board from a PC **[board]**.
 
 ## Use of the chip
 

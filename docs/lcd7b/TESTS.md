@@ -81,8 +81,17 @@ was not checked. "Incorrect size of core dump image" in the log is left over fro
 the internal RAM reserved for drivers (fixed in fa64cea). Since then: main menu 3 s after power-on, keyboard and mouse
 recognised, sound, `c1a0`, `c2a5` and `crossfire` load in 7 to 11 s and run; pictures read back over the serial console
 look right. The list of networks stayed empty whenever 19 access points were in range, because an answer that long never
-arrives from the ESP32-C6 (firmware 1.5.4); 13 did. Now the 12 strongest are asked for: 11 scans in a row worked. Joining one, servers, touch, saved games, a hub and Counter-Strike have not been tried.
+arrives from the ESP32-C6 (firmware 1.5.4); 13 did. Now the 12 strongest are asked for: 11 scans in a row worked.
+Touch, saved games, a hub and Counter-Strike have not been tried.
 Internal RAM without a network: 176 KB free, at least 81 KB, or 43 KB counting only memory for DMA.
+
+**The same day, on a server:** the board joined the Wi-Fi network from the menu, but not Valve's server (HLDS 10211,
+`sv_lan 1`) on a PC in the same network: every packet longer than 773 bytes was lost in the ESP32-C6, which had run out
+of memory (see [HARDWARE.md](HARDWARE.md)). With smaller Wi-Fi buffers all sizes arrive (UDP 500 to 1472 bytes: 36 of 36;
+ping with 1000, 1472 and 4000 bytes: 45 of 45), and the board joined `crossfire` in 9 s next to a player on the PC.
+Over 56 s at 256x150: 43 to 58 FPS, longest frame 68 ms, ping 16 to 54 ms, no loss, 1.5 KB/s in and 1.8 KB/s out.
+Free memory: 164 KB internal, 9.8 MB PSRAM. Joined with `connect` over the serial console; the LAN list, a map change
+by the server, a lost connection and more players have not been tried on the board.
 
 Needs the board, a card with your own game files, a keyboard and a mouse. Save the present firmware first (see the
 [guide](README.md#build)). Do the steps in this order and stop at the first one that fails; keep the serial log.
