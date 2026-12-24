@@ -4,9 +4,10 @@ Half-Life (campaign and deathmatch) and a Counter-Strike 1.6 client for the **Wa
 Everything runs on the board: game, prediction, rendering, sound and input. It joins Xash3D and GoldSrc servers over
 Wi-Fi.
 
-> **State on 24 December 2026: Half-Life runs on the board at about 30 to 40 FPS in the default size.** Multiplayer and
-> Counter-Strike have not been tried there yet. They were tested on a PC with the firmware's
-> own sources and the board's memory limits ([TESTS.md](TESTS.md)). The measured frame times are there too.
+> **State on 25 December 2026: Half-Life runs on the board at about 30 to 40 FPS in the default size, and joins servers
+> on the local network over Wi-Fi.** Counter-Strike has joined its first server there; playing it has not been measured.
+> The rest was tested on a PC with the firmware's own sources and the board's memory limits. [TESTS.md](TESTS.md) says
+> what ran where, with the measured frame times.
 
 ## What you need
 
