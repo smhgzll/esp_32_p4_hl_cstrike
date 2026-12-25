@@ -20,6 +20,8 @@
 #include "wadfile.h"
 #include "imagelib/imagelib.h"
 #include "esp_heap_caps.h"
+#include "esp_log.h"
+#include "esp_timer.h"
 #include "xash_esp32.h"
 #include <stdlib.h>
 
@@ -55,8 +57,9 @@ typedef struct {
 static slot slots[MAX_MODELS + MAX_CLIENT_SPRITES];
 static picture pictures[MAX_TEXTURES];
 static bool textures_ready;  // of this map
+static bool read_ahead;      // still to do for this map
 static sequence *sequences;
-static uint32_t uses;
+static uint32_t uses = 1;  // 0 in an item: not used yet
 static unsigned loaded, reloads;
 
 static slot *slot_of(const model_t *mod)
@@ -763,9 +766,86 @@ void xash_texture_use(unsigned texnum)
     load_picture(texnum);
     if (textures_ready) return;
     // The first picture of a map, still behind the loading screen: read what fits beside the models.
-    textures_ready = true;
+    textures_ready = read_ahead = true;
     for (int i = 0; i < MAX_TEXTURES && heap_caps_get_free_size(MALLOC_CAP_SPIRAM) > ROOM_FOR_MODELS; ++i)
         if (pictures[i].state == DROPPED) load_picture(i);
+}
+
+/* ---- Reading ahead
+
+   A model that is read when it comes into view stops the game: 220 ms when four players of Counter-Strike appear. So
+   what a map is likely to need is read before its first picture is shown, into memory that is free anyway. Nobody has
+   used it yet (slot.used is 0), which makes it the first to go. */
+enum { AHEAD_SPARE = 3 * 1024 * 1024, AHEAD_LEAST = 2 * 1024 * 1024, AHEAD_US = 2000000 };
+static unsigned ahead;  // read, not used and not dropped
+
+/* 0: not worth it. Views of weapons are large, and only one is in hand. */
+static int use_rank(const model_t *mod)
+{
+    static const char *const first[] = {"models/v_knife.mdl", "models/v_usp.mdl", "models/v_glock18.mdl", "models/v_9mmhandgun.mdl"};
+    if (mod->type == mod_sprite) {  // the HUD: digits and radar first, then the icons of weapons
+        if (Q_strnicmp(mod->name, "sprites/", 8)) return 0;
+        const char *name = mod->name + 8;
+        if (!Q_strnicmp(name, "640hud7", 7) || !Q_strnicmp(name, "320hud2", 7) || !Q_strnicmp(name, "radar", 5)) return 7;
+        return !Q_strnicmp(name, "640hud", 6) || !Q_strnicmp(name, "320hud", 6) ? 2 : 0;
+    }
+    if (mod->type != mod_studio) return 0;
+    for (size_t i = 0; i < ARRAYSIZE(first); ++i) if (!Q_stricmp(mod->name, first[i])) return 3;
+    const bool alone = cl.maxclients < 2;
+    if (!Q_strnicmp(mod->name, "models/v_", 9)) return 0;
+    if (!Q_strnicmp(mod->name, "models/w_", 9)) return 1;
+    if (!Q_strnicmp(mod->name, "models/p_", 9)) return alone ? 0 : 4;
+    if (Q_strnicmp(mod->name, "models/player/", 14)) return 2;
+    if (alone) return 0;
+    for (int i = 0; i < cl.maxclients; ++i) {
+        const player_info_t *player = &cl.players[i];
+        char path[MAX_QPATH + 2 * sizeof(player->model)];
+        if (!player->name[0] || !player->model[0]) continue;
+        Q_snprintf(path, sizeof(path), "models/player/%s/%s.mdl", player->model, player->model);
+        if (!Q_stricmp(mod->name, path)) return 6;
+    }
+    return 5;
+}
+
+/* Once per frame, between two pictures. */
+void xash_model_cache_frame(void)
+{
+    if (ahead && heap_caps_get_free_size(MALLOC_CAP_SPIRAM) < AHEAD_LEAST) {
+        ahead = 0;
+        for (int i = 0; i < (int)ARRAYSIZE(slots); ++i) {
+            model_t *mod = slots[i].lazy && !slots[i].used ? model_at(i) : NULL;
+            if (!mod || !mod->cache.data) continue;
+            if (!ahead++) drop_model(mod, &slots[i]);
+        }
+        if (ahead) --ahead;
+    }
+    if (!read_ahead) return;
+    read_ahead = false;
+    ahead = 0;
+    const int64_t start = esp_timer_get_time();
+    bool enough = false;
+    for (int rank = 7; rank > 0 && !enough; --rank) {
+        for (int i = 0; i < (int)ARRAYSIZE(slots) && !enough; ++i) {
+            model_t *mod = slots[i].lazy && !slots[i].overview ? model_at(i) : NULL;
+            if (!mod || mod->cache.data || use_rank(mod) != rank) continue;
+            enough = heap_caps_get_free_size(MALLOC_CAP_SPIRAM) < AHEAD_SPARE || esp_timer_get_time() - start > AHEAD_US;
+            if (enough) break;
+            Mod_CacheData(mod, true);
+            slots[i].used = 0;
+            slots[i].frame = host.framecount - IDLE_FRAMES;
+            ++ahead;
+        }
+    }
+    ESP_LOGI("model_cache", "%u models read ahead in %u ms%s", ahead, (unsigned)((esp_timer_get_time() - start) / 1000),
+             enough ? ", no more room or time" : "");
+}
+
+/* For p4_statlog: what stops the game. */
+static void took(const char *what, const char *name, int64_t start)
+{
+    const int64_t us = esp_timer_get_time() - start;
+    if (us > 2000 && xash_statlog_on())
+        ESP_LOGI("model_cache", "%s %s %.1f ms", what, name, us / 1000.0);
 }
 
 /* ---- Use */
@@ -778,13 +858,19 @@ void *Mod_CacheData(model_t *mod, qboolean skins)
     at->frame = host.framecount;
     if (!mod->cache.data) {
         bool memory = false;
+        const int64_t start = esp_timer_get_time();
         if (!(mod->type == mod_studio ? load_studio(mod, &memory) :
               at->overview ? load_overview(mod, &memory) : load_sprite(mod, &memory)))
             Host_Error(memory ? "Not enough memory for %s\n" : "Could not load %s\n", mod->name);
         ++loaded;
         ++reloads;
+        took("model", mod->name, start);
     }
-    if (skins && !at->skins && mod->type == mod_studio) load_skins(mod, at);
+    if (skins && !at->skins && mod->type == mod_studio) {
+        const int64_t start = esp_timer_get_time();
+        load_skins(mod, at);
+        took("skins of", mod->name, start);
+    }
     return mod->cache.data;
 }
 
@@ -837,6 +923,7 @@ void *Mod_CacheSequence(cache_user_t *user)
     int index;
     model_t *mod = owner(user, &index);
     if (!mod) return NULL;
+    const int64_t start = esp_timer_get_time();
     const studiohdr_t *h = mod->cache.data;
     const source *from = (const source *)((cache_user_t *)mod->submodels + h->numseq + 1) + index;
     char name[MAX_QPATH + 8];
@@ -871,6 +958,7 @@ void *Mod_CacheSequence(cache_user_t *user)
     ++loaded;
     ++reloads;
     loaded_sequence(user);
+    took(name, desc->label, start);
     return seq->data;
 }
 

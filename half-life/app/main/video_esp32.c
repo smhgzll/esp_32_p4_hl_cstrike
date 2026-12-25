@@ -596,6 +596,9 @@ void *SW_LockBuffer(void)
 
 void SW_UnlockBuffer(void)
 {
+#ifdef LAKESHARK_XASH_LCD7B
+    if (cls.state == ca_active) xash_model_cache_frame();
+#endif
     if (!xash_converting) show_frame();
 }
 

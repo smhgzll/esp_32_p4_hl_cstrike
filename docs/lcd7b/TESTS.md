@@ -175,9 +175,28 @@ Checked in the simulator with a build that also does everything the old way and 
 memory-checked build ran three Counter-Strike clients and five Half-Life maps without an error. The three maps with the
 least memory to spare (`cs_havana`, `de_chateau`, `as_oilrig`) still fit.
 
+**Players seen for the first time** stopped the game while their models were read from the card. Measured on `de_dust2`
+at 256x150, the moment the board joins a team with four players of four different models, 249 frames:
+
+| | Before | After |
+|---|---|---|
+| Longest frames | 223, 106, 72 ms | 44, 37, 29 ms |
+| Joining the map | 13.6 s | 15.7 s |
+| Free PSRAM in play | 9.5 MB | 3 MB |
+
+(The list also has one frame of 64 to 65 ms in both runs. That is the timing log itself, which was on to see the reads.)
+
+Models and HUD pictures that a map is likely to need are now read before its first picture, for at most 2 s and only
+while 3 MB stay free: digits and radar, the models of connected players, the other player models, weapons in hands, then
+icons and weapons on the ground. What nobody has used yet is the first to go when memory gets short. On `cs_havana`,
+the tightest map, there is room for 4 of them.
+
+This also uncovered a fault in the cache: the counter for "used longest ago" never left 0, so short memory could throw
+out any model, even the one in hand, which was then read again in every frame. Corrected.
+
 **Open, in this order:**
 
-1. A stop of up to 0.36 s when players appear for the first time and their models are read from the card.
+1. Menus run into each other at small picture sizes (seen by the user).
 2. Models in view: `de_airstrip` spends 25 ms per frame on 12 plants at 400x240; a visible player costs bones for four
    blended poses.
 3. Not tried on the board: the player setup page since its fix, touch, saves, a hub, the LAN list, a lost connection, a
