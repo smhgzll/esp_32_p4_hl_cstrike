@@ -169,7 +169,7 @@ static void run_game(void)
     // the directory from the card (30-90 ms). 128 sectors = 64 KB of PSRAM, held
     // like the path cache: only with 1 MB to spare, released before saves and
     // on allocation failure (xash_path_release_memory).
-    const esp_err_t cache = waveshare_p4_sd_cache_sectors(128, 1024 * 1024);
+    const esp_err_t cache = waveshare_p4_sd_cache_sectors(128, 1024 * 1024, false);
     if (cache != ESP_OK) ESP_LOGW(tag, "microSD sector cache: %s", esp_err_to_name(cache));
     xash_input_init();
     esp_log_level_set("ELF", ESP_LOG_WARN);

@@ -735,7 +735,7 @@ index 82f733b2..c2755188 100644
  
  	// compare keys list with current keyword
 diff --git a/engine/client/parse/cl_parse.c b/engine/client/parse/cl_parse.c
-index 930c19bd..0f8dff13 100644
+index 930c19bd..d5a7a6e5 100644
 --- a/engine/client/parse/cl_parse.c
 +++ b/engine/client/parse/cl_parse.c
 @@ -131,6 +131,9 @@ void CL_ParseServerTime( sizebuf_t *msg, connprotocol_t proto )
@@ -801,7 +801,58 @@ index 930c19bd..0f8dff13 100644
  	if( CRC32_MapFile( &cl.worldmapCRC, mapfile, cl.maxclients > 1 ))
  	{
  		// validate map checksum
-@@ -2140,7 +2162,11 @@ static void CL_ParseCvarValue( sizebuf_t *msg, const qboolean ext, const connpro
+@@ -1572,6 +1594,8 @@ static void CL_SendConsistencyInfo( sizebuf_t *msg, connprotocol_t proto )
+ 		vec3_t mins, maxs;
+ 		string filename;
+ 		consistency_t *pc = &cl.consistency_list[i];
++		byte *whole = NULL; // the file, when it's in memory for both checks
++		size_t whole_size = 0;
+ 
+ 		MSG_WriteOneBit( msg, 1 );
+ 		MSG_WriteUBitLong( msg, pc->orig_index, MAX_MODEL_BITS );
+@@ -1587,7 +1611,11 @@ static void CL_SendConsistencyInfo( sizebuf_t *msg, connprotocol_t proto )
+ 		{
+ 			uint32_t crcFile;
+ 			CRC32_Init( &crcFile );
+-			CRC32_File( &crcFile, filename );
++#if XASH_LOW_MEMORY >= 3
++			whole = Mod_CacheWholeFile( filename, &whole_size );
++#endif
++			if( whole ) CRC32_ProcessBuffer( &crcFile, whole, whole_size );
++			else CRC32_File( &crcFile, filename );
+ 			crcFile = CRC32_Final( crcFile );
+ 			user_changed_diskfile = !Mod_ValidateCRC( filename, crcFile );
+ 		}
+@@ -1609,7 +1637,8 @@ static void CL_SendConsistencyInfo( sizebuf_t *msg, connprotocol_t proto )
+ 		case force_model_specifybounds_if_avail:
+ 			if( have_file )
+ 			{
+-				if( !Mod_GetStudioBounds( filename, mins, maxs ))
++				if( !( whole && Mod_GetStudioBoundsFromBuffer( filename, whole, whole_size, mins, maxs ))
++					&& !Mod_GetStudioBounds( filename, mins, maxs ))
+ 					Host_Error( "unable to find %s\n", filename );
+ 
+ 				if( user_changed_diskfile )
+@@ -1629,7 +1658,8 @@ static void CL_SendConsistencyInfo( sizebuf_t *msg, connprotocol_t proto )
+ 			break;
+ 		case force_model_samebounds:
+ 		case force_model_specifybounds:
+-			if( !Mod_GetStudioBounds( filename, mins, maxs ))
++			if( !( whole && Mod_GetStudioBoundsFromBuffer( filename, whole, whole_size, mins, maxs ))
++					&& !Mod_GetStudioBounds( filename, mins, maxs ))
+ 				Host_Error( "unable to find %s\n", filename );
+ 			if( user_changed_diskfile )
+ 			{
+@@ -1643,6 +1673,8 @@ static void CL_SendConsistencyInfo( sizebuf_t *msg, connprotocol_t proto )
+ 			Host_Error( "Unknown consistency type %i\n", pc->check_type );
+ 			break;
+ 		}
++
++		if( whole ) Mem_Free( whole );
+ 	}
+ 
+ 	FS_AllowDirectPaths( false );
+@@ -2140,7 +2172,11 @@ static void CL_ParseCvarValue( sizebuf_t *msg, const qboolean ext, const connpro
  	if( proto == PROTO_GOLDSRC_STEAM )
  	{
  		if( !Q_stricmp( cvarName, "sv_version" ))
@@ -1304,10 +1355,10 @@ index bf759907..3ec2a1c4 100644
  	}
  }
 diff --git a/engine/common/mod_local.h b/engine/common/mod_local.h
-index 06952ef4..fbffb23b 100644
+index 06952ef4..56d74966 100644
 --- a/engine/common/mod_local.h
 +++ b/engine/common/mod_local.h
-@@ -161,6 +161,24 @@ void Mod_NeedCRC( const char *name, qboolean needCRC );
+@@ -161,6 +161,25 @@ void Mod_NeedCRC( const char *name, qboolean needCRC );
  void Mod_FreeUnused( void );
  void Mod_LoadDetailTextures( model_t *mod );
  
@@ -1320,6 +1371,7 @@ index 06952ef4..fbffb23b 100644
 +void *Mod_CacheData( model_t *mod, qboolean skins );
 +void *Mod_CacheSequence( struct cache_user_s *user ); // NULL: not an animation of a cached model
 +const void *Mod_CacheMainSequence( model_t *mod, int index ); // NULL: in another file
++byte *Mod_CacheWholeFile( const char *name, size_t *size ); // NULL: not enough memory
 +void Mod_CacheDropSequence( model_t *mod, int index );
 +qboolean Mod_CacheSpriteSize( const model_t *mod, int frame, int *width, int *height );
 +int Mod_CacheTexture( const char *name, int width, int height, uint32_t offset, uint32_t size, qboolean water ); // from the world's texture lump, size 0: from a wad
@@ -1332,8 +1384,16 @@ index 06952ef4..fbffb23b 100644
  //
  // mod_alias.c
  //
+@@ -190,6 +209,7 @@ void Mod_InitStudioHull( void );
+ void Mod_ResetStudioAPI( void );
+ const char *Mod_StudioTexName( const char *modname );
+ qboolean Mod_GetStudioBounds( const char *name, vec3_t mins, vec3_t maxs );
++qboolean Mod_GetStudioBoundsFromBuffer( const char *name, byte *f, size_t size, vec3_t mins, vec3_t maxs );
+ void Mod_StudioGetAttachment( const edict_t *e, int iAttachment, float *org, float *ang );
+ void Mod_GetBonePosition( const edict_t *e, int iBone, float *org, float *ang );
+ hull_t *Mod_HullForStudio( model_t *m, float frame, int seq, vec3_t ang, vec3_t org, vec3_t size, byte *pcnt, byte *pbl, int *hitboxes, edict_t *ed );
 diff --git a/engine/common/mod_studio.c b/engine/common/mod_studio.c
-index dbd1d60b..f6fd4c77 100644
+index dbd1d60b..f0980955 100644
 --- a/engine/common/mod_studio.c
 +++ b/engine/common/mod_studio.c
 @@ -48,6 +48,9 @@ typedef struct mstudiocache_s
@@ -1405,7 +1465,7 @@ index dbd1d60b..f6fd4c77 100644
  
  		for( j = 0; j < pstudiohdr->numbones; j++ )
  		{
-@@ -968,6 +993,10 @@ static void Mod_StudioComputeBounds( void *buffer, vec3_t mins, vec3_t maxs, qbo
+@@ -968,12 +993,37 @@ static void Mod_StudioComputeBounds( void *buffer, vec3_t mins, vec3_t maxs, qbo
  		}
  
  		Mod_StudioAccumulateBoneVerts( bone_mins, bone_maxs, &vert_count, vert_mins, vert_maxs, &bone_count );
@@ -1416,7 +1476,34 @@ index dbd1d60b..f6fd4c77 100644
  	}
  
  	VectorCopy( bone_mins, mins );
-@@ -987,6 +1016,17 @@ qboolean Mod_GetStudioBounds( const char *name, vec3_t mins, vec3_t maxs )
+ 	VectorCopy( bone_maxs, maxs );
+ }
+ 
++/*
++====================
++Mod_GetStudioBoundsFromBuffer
++====================
++*/
++qboolean Mod_GetStudioBoundsFromBuffer( const char *name, byte *f, size_t size, vec3_t mins, vec3_t maxs )
++{
++	const studiohdr_t *phdr = (const studiohdr_t *)f;
++
++	if( !Q_strstr( name, "models" ) || !Q_strstr( name, ".mdl" ))
++		return false;
++
++	if( size < sizeof( *phdr ) || phdr->ident != IDSTUDIOHEADER || phdr->length < 0 || phdr->length > size )
++		return false;
++
++	VectorClear( mins );
++	VectorClear( maxs );
++	Mod_StudioComputeBounds( f, mins, maxs, false, NULL );
++	return true;
++}
++
+ /*
+ ====================
+ Mod_GetStudioBounds
+@@ -987,6 +1037,17 @@ qboolean Mod_GetStudioBounds( const char *name, vec3_t mins, vec3_t maxs )
  	if( !Q_strstr( name, "models" ) || !Q_strstr( name, ".mdl" ))
  		return false;
  
@@ -1434,7 +1521,7 @@ index dbd1d60b..f6fd4c77 100644
  	f = FS_LoadFile( name, NULL, false );
  	if( !f ) return false;
  
-@@ -994,7 +1034,7 @@ qboolean Mod_GetStudioBounds( const char *name, vec3_t mins, vec3_t maxs )
+@@ -994,7 +1055,7 @@ qboolean Mod_GetStudioBounds( const char *name, vec3_t mins, vec3_t maxs )
  	{
  		VectorClear( mins );
  		VectorClear( maxs );
@@ -1443,7 +1530,7 @@ index dbd1d60b..f6fd4c77 100644
  		result = true;
  	}
  	Mem_Free( f );
-@@ -1343,7 +1383,7 @@ void Mod_LoadStudioModel( model_t *mod, void *buffer, size_t buffersize, qboolea
+@@ -1343,7 +1404,7 @@ void Mod_LoadStudioModel( model_t *mod, void *buffer, size_t buffersize, qboolea
  	else
  	{
  		// well compute bounds from vertices and round to nearest even values
@@ -1452,7 +1539,7 @@ index dbd1d60b..f6fd4c77 100644
  		RoundUpHullSize( mod->mins, mod->maxs );
  	}
  
-@@ -1354,6 +1394,15 @@ void Mod_LoadStudioModel( model_t *mod, void *buffer, size_t buffersize, qboolea
+@@ -1354,6 +1415,15 @@ void Mod_LoadStudioModel( model_t *mod, void *buffer, size_t buffersize, qboolea
  	if( loaded ) *loaded = true;
  }
  

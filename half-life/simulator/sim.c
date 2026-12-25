@@ -637,7 +637,20 @@ esp_err_t lcd7b_sd_power_on(void) { return ESP_OK; }
 esp_err_t waveshare_p4_sd_mount_at(const char *path, int files, int khz) { (void)path, (void)files, (void)khz; return ESP_OK; }
 static void *sector_cache;
 static size_t sector_bytes, sector_headroom;
-esp_err_t waveshare_p4_sd_cache_sectors(unsigned slots, size_t headroom) { sector_bytes = slots * 512; sector_headroom = headroom; return ESP_OK; }
+static bool sector_kept;
+static void sector_allocate(void)
+{
+    if (!sector_cache && psram.free > sector_headroom) sector_cache = heap_caps_malloc(sector_bytes, MALLOC_CAP_SPIRAM);
+}
+esp_err_t waveshare_p4_sd_cache_sectors(unsigned slots, size_t headroom, bool keep)
+{
+    sector_bytes = slots * 520;
+    sector_headroom = headroom;
+    sector_kept = keep;
+    if (keep) sector_allocate();
+    return ESP_OK;
+}
+waveshare_p4_sd_counts_t waveshare_p4_sd_counts(void) { return (waveshare_p4_sd_counts_t){0}; }
 size_t waveshare_p4_sd_cache_release(void)
 {
     const size_t bytes = sector_cache ? sector_bytes : 0;
@@ -647,8 +660,8 @@ size_t waveshare_p4_sd_cache_release(void)
 }
 void waveshare_p4_sd_cache_allow(bool allowed)
 {
-    if (!allowed) waveshare_p4_sd_cache_release();
-    else if (!sector_cache && psram.free > sector_headroom + sector_bytes) sector_cache = heap_caps_malloc(sector_bytes, MALLOC_CAP_SPIRAM);
+    if (!allowed && !sector_kept) waveshare_p4_sd_cache_release();
+    else sector_allocate();
 }
 
 struct waveshare_p4_audio { uint32_t rate; FILE *file; };

@@ -196,7 +196,7 @@ static esp_err_t mount_card(void)
     if (error == ESP_OK) error = waveshare_p4_sd_mount_at(CARD, 48, WAVESHARE_P4_SD_KHZ_HIGHSPEED);
     if (error != ESP_OK) error = waveshare_p4_sd_mount_at(CARD, 48, WAVESHARE_P4_SD_KHZ_DEFAULT);
     // This also replaces the disk functions by ones that write single sectors, so it comes before any write.
-    return error == ESP_OK ? waveshare_p4_sd_cache_sectors(128, 1024 * 1024) : error;
+    return error == ESP_OK ? waveshare_p4_sd_cache_sectors(256, 1024 * 1024, true) : error;
 }
 
 /* A panic leaves an ELF core dump in flash. Keep it on the card, where the next one does not overwrite it. */

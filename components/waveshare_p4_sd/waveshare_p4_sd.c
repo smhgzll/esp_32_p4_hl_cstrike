@@ -4,6 +4,7 @@
 #include "diskio_sdmmc.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "esp_vfs.h"
 #include "esp_vfs_fat.h"
 #include "freertos/FreeRTOS.h"
@@ -20,17 +21,25 @@ esp_err_t waveshare_p4_sd_mount(const char *base_path, int max_files)
     return waveshare_p4_sd_mount_at(base_path, max_files, SDMMC_FREQ_DEFAULT);
 }
 
-/* Sector cache behind FATFS. The buffers exist only while PSRAM has `headroom`
-   free and can be released at any time (low memory); the disk functions stay
+/* Sector cache behind FATFS, the least recently used sector makes room. (Mapped
+   by sector number, folders pushed each other out: starting Half-Life's menu
+   and joining a Counter-Strike server looks at 246 different folder sectors
+   159,000 times, and 128 mapped slots still read 53,000 of them.)
+   The buffers can be released at any time (low memory); the disk functions stay
    registered and read straight from the card while the buffers are gone.
    Tags store sector + 1; 0 is empty. */
 enum { SECTOR_BYTES = 512, CACHE_RETRY_MISSES = 256 };
 static SemaphoreHandle_t cache_lock;
-static uint32_t *cache_tags;
+static uint32_t *cache_tags, *cache_used;  // one allocation
 static uint8_t *cache_data;
-static unsigned cache_slots, cache_wanted, cache_misses;
+static unsigned cache_slots, cache_wanted, cache_misses, cache_last;
+static uint32_t cache_uses;
 static size_t cache_headroom;
 static bool cache_allowed;  // the app says when allocating will not fragment its heap
+static bool cache_kept;     // not released by the app's rule, only by low memory
+
+static waveshare_p4_sd_counts_t counts;
+waveshare_p4_sd_counts_t waveshare_p4_sd_counts(void) { return counts; }
 
 static DSTATUS cached_initialize(unsigned char pdrv)
 {
@@ -46,10 +55,11 @@ static DSTATUS cached_status(unsigned char pdrv)
 
 static void cache_allocate(void)
 {
-    if (!cache_allowed || heap_caps_get_free_size(MALLOC_CAP_SPIRAM) < cache_headroom) return;
-    cache_tags = heap_caps_calloc(cache_wanted, sizeof(*cache_tags), MALLOC_CAP_SPIRAM);
+    if (cache_slots || heap_caps_get_free_size(MALLOC_CAP_SPIRAM) < cache_headroom) return;
+    cache_tags = heap_caps_calloc(cache_wanted, 2 * sizeof(*cache_tags), MALLOC_CAP_SPIRAM);
     cache_data = heap_caps_malloc((size_t)cache_wanted * SECTOR_BYTES, MALLOC_CAP_SPIRAM);
     if (cache_tags && cache_data) {
+        cache_used = cache_tags + cache_wanted;
         cache_slots = cache_wanted;
         return;
     }
@@ -61,33 +71,52 @@ static void cache_allocate(void)
 
 static void cache_forget(uint32_t sector, unsigned count)
 {
-    if (!cache_slots) return;
-    if (count >= cache_slots) {
-        memset(cache_tags, 0, cache_slots * sizeof(*cache_tags));
-        return;
-    }
-    for (unsigned i = 0; i < count; ++i) {
-        uint32_t *tag = &cache_tags[(sector + i) % cache_slots];
-        if (*tag == sector + i + 1) *tag = 0;
-    }
+    for (unsigned i = 0; i < cache_slots; ++i)
+        if (cache_tags[i] && cache_tags[i] - 1 - sector < count) cache_tags[i] = cache_used[i] = 0;
+}
+
+static bool cache_find(uint32_t sector)
+{
+    if (cache_last < cache_slots && cache_tags[cache_last] == sector + 1) return true;
+    for (unsigned i = 0; i < cache_slots; ++i)
+        if (cache_tags[i] == sector + 1) {
+            cache_last = i;
+            return true;
+        }
+    return false;
+}
+
+static void cache_store(uint32_t sector, const unsigned char *data)
+{
+    unsigned oldest = 0;
+    for (unsigned i = 1; i < cache_slots; ++i)
+        if (cache_used[i] < cache_used[oldest]) oldest = i;
+    memcpy(cache_data + oldest * SECTOR_BYTES, data, SECTOR_BYTES);
+    cache_tags[oldest] = sector + 1;
+    cache_used[oldest] = ++cache_uses;
+    cache_last = oldest;
 }
 
 static DRESULT cached_read(unsigned char pdrv, unsigned char *buff, uint32_t sector, unsigned count)
 {
     (void)pdrv;
     xSemaphoreTake(cache_lock, portMAX_DELAY);
-    if (!cache_slots && ++cache_misses % CACHE_RETRY_MISSES == 0) cache_allocate();
-    const unsigned slot = cache_slots ? sector % cache_slots : 0;
-    if (count == 1 && cache_slots && cache_tags[slot] == sector + 1) {
-        memcpy(buff, cache_data + slot * SECTOR_BYTES, SECTOR_BYTES);
+    if (!cache_slots && cache_allowed && ++cache_misses % CACHE_RETRY_MISSES == 0) cache_allocate();
+    if (count == 1 && cache_slots && cache_find(sector)) {
+        cache_used[cache_last] = ++cache_uses;
+        memcpy(buff, cache_data + cache_last * SECTOR_BYTES, SECTOR_BYTES);
+        ++counts.cached;
         xSemaphoreGive(cache_lock);
         return RES_OK;
     }
+    const int64_t start = esp_timer_get_time();
     const bool ok = sdmmc_read_sectors(card, buff, sector, count) == ESP_OK;
-    if (ok && count == 1 && cache_slots) {
-        memcpy(cache_data + slot * SECTOR_BYTES, buff, SECTOR_BYTES);
-        cache_tags[slot] = sector + 1;
-    }
+    const int64_t taken = esp_timer_get_time() - start;
+    ++counts.reads;
+    counts.sectors += count;
+    counts.read_us += taken;
+    if (count == 1) ++counts.single, counts.single_us += taken;
+    if (ok && count == 1 && cache_slots) cache_store(sector, buff);
     xSemaphoreGive(cache_lock);
     return ok ? RES_OK : RES_ERROR;
 }
@@ -131,7 +160,7 @@ static DRESULT cached_ioctl(unsigned char pdrv, unsigned char cmd, void *buff)
     return RES_ERROR;
 }
 
-esp_err_t waveshare_p4_sd_cache_sectors(unsigned slots, size_t headroom)
+esp_err_t waveshare_p4_sd_cache_sectors(unsigned slots, size_t headroom, bool keep)
 {
     if (!card || card->csd.sector_size != SECTOR_BYTES) return ESP_ERR_INVALID_STATE;
     if (!slots) return ESP_ERR_INVALID_ARG;
@@ -142,12 +171,14 @@ esp_err_t waveshare_p4_sd_cache_sectors(unsigned slots, size_t headroom)
     if (!cache_lock) return ESP_ERR_NO_MEM;
     cache_wanted = slots;
     cache_headroom = headroom;
+    cache_kept = keep;
+    if (keep) cache_allocate();
     static const ff_diskio_impl_t cached = {
         .init = cached_initialize, .status = cached_status, .read = cached_read,
         .write = cached_write, .ioctl = cached_ioctl,
     };
     ff_diskio_register(pdrv, &cached);
-    ESP_LOGI("waveshare_p4_sd", "sector cache %u x %d bytes when allowed", slots, SECTOR_BYTES);
+    ESP_LOGI("waveshare_p4_sd", "sector cache %u x %d bytes%s", slots, SECTOR_BYTES, keep ? "" : " when allowed");
     return ESP_OK;
 }
 
@@ -155,10 +186,10 @@ size_t waveshare_p4_sd_cache_release(void)
 {
     if (!cache_lock) return 0;
     xSemaphoreTake(cache_lock, portMAX_DELAY);
-    const size_t released = cache_slots ? (size_t)cache_slots * (SECTOR_BYTES + sizeof(*cache_tags)) : 0;
+    const size_t released = cache_slots ? (size_t)cache_slots * (SECTOR_BYTES + 2 * sizeof(*cache_tags)) : 0;
     heap_caps_free(cache_tags);
     heap_caps_free(cache_data);
-    cache_tags = NULL;
+    cache_tags = cache_used = NULL;
     cache_data = NULL;
     cache_slots = 0;
     cache_misses = 0;
@@ -213,5 +244,13 @@ void waveshare_p4_sd_cache_allow(bool allowed)
 {
     if (!cache_lock || allowed == cache_allowed) return;
     cache_allowed = allowed;
-    if (!allowed) waveshare_p4_sd_cache_release();
+    if (allowed) return;
+    if (!cache_kept) {
+        waveshare_p4_sd_cache_release();
+        return;
+    }
+    // Low memory may have taken it from the last level, and the next one is about to be read.
+    xSemaphoreTake(cache_lock, portMAX_DELAY);
+    cache_allocate();
+    xSemaphoreGive(cache_lock);
 }

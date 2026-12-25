@@ -9,6 +9,11 @@ list(REMOVE_ITEM suffix_headers "${suffix}/include/build.h"
 file(COPY ${suffix_headers} DESTINATION "${overlay}")
 
 function(adapt input output before after)
+    # An edited engine source must reach its copy: the build only sees the copy.
+    string(FIND "${input}" "${overlay}" generated)
+    if(NOT CMAKE_BUILD_EARLY_EXPANSION AND generated EQUAL -1)
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${input}")
+    endif()
     file(READ "${input}" contents)
     string(FIND "${contents}" "${before}" anchor)
     if(anchor EQUAL -1)

@@ -251,6 +251,23 @@ static bool register_studio(model_t *mod, file_t *file, const studiohdr_t *h, si
     return true;
 }
 
+/* A whole file in one block, for the caller to free with Mem_Free. NULL: not without dropping something. */
+byte *Mod_CacheWholeFile(const char *name, size_t *size)
+{
+    enum { SPARE = 512 * 1024 };
+    file_t *file = open_file(name, size);
+    if (!file) return NULL;
+    byte *data = NULL;
+    if (*size && heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM) > *size + SPARE)
+        data = Mem_Malloc(host.mempool, *size);
+    if (data && !read_at(file, 0, data, *size)) {
+        Mem_Free(data);
+        data = NULL;
+    }
+    FS_Close(file);
+    return data;
+}
+
 static uint32_t checksum(file_t *file)
 {
     enum { CHUNK = 16384 };
