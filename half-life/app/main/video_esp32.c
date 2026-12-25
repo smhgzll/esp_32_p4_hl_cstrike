@@ -421,7 +421,7 @@ __attribute__((weak)) int xash_audio_take_peak(void)
 
 // Studio occlusion in the renderer: 0 off, 1 count only, 2 cull hidden models.
 int r_studio_occlusion = 2;
-unsigned xash_studio_tested, xash_studio_hidden;
+unsigned xash_studio_tested, xash_studio_hidden, xash_brush_tested, xash_brush_hidden;
 
 int xash_surface_cache_can_grow(int current, int target)
 {
@@ -790,7 +790,6 @@ static void show_frame(void)
         if (!frame_epoch) frame_epoch = now;
         ++presented_frames;
         if (now - frame_epoch >= 5000000) {
-            extern unsigned xash_studio_tested, xash_studio_hidden;
 #ifdef LAKESHARK_XASH_LCD7B
             // At 115200 baud these lines hold the game for 45 ms.
             const bool wanted = xash_statlog_on();
@@ -823,10 +822,11 @@ static void show_frame(void)
                          (unsigned)(phase_time[PROFILE_STUDIO_DRAW] / presented_frames),
                          xash_surface_cache_hits, xash_surface_cache_rebuilds,
                          (unsigned)(phase_time[PROFILE_STUDIO_CLIENT] / presented_frames));
-                ESP_LOGI("xash_client", "%s music_us=%u main_stack_free_min=%u studio tested=%.1f hidden=%.1f",
+                ESP_LOGI("xash_client", "%s music_us=%u main_stack_free_min=%u studio tested=%.1f hidden=%.1f brush tested=%.1f hidden=%.1f",
                          clgame.mapname, (unsigned)(phase_time[PROFILE_MUSIC] / presented_frames),
                          (unsigned)uxTaskGetStackHighWaterMark(NULL),
-                         (double)xash_studio_tested / presented_frames, (double)xash_studio_hidden / presented_frames);
+                         (double)xash_studio_tested / presented_frames, (double)xash_studio_hidden / presented_frames,
+                         (double)xash_brush_tested / presented_frames, (double)xash_brush_hidden / presented_frames);
                 ESP_LOGI("xash_client", "%s ms/frame predict=%u receive=%u client_dll=%u per frame: commands=%.1f player_moves=%.1f traces skipped=%.0f brush=%.0f hitbox=%.0f",
                          clgame.mapname,
                          (unsigned)(phase_time[PROFILE_PREDICT] / presented_frames / 1000),
@@ -837,7 +837,7 @@ static void show_frame(void)
                          (double)xash_pm_skipped / presented_frames, (double)xash_pm_brush / presented_frames,
                          (double)xash_pm_hitbox / presented_frames);
             }
-            xash_studio_tested = xash_studio_hidden = 0;
+            xash_studio_tested = xash_studio_hidden = xash_brush_tested = xash_brush_hidden = 0;
             xash_predicted_commands = xash_client_player_moves = 0;
             xash_pm_skipped = xash_pm_brush = xash_pm_hitbox = 0;
             reset_profile_window(now);

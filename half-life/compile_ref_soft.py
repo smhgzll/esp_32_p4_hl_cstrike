@@ -1049,23 +1049,17 @@ void GAME_EXPORT TriTexCoord2f( float u, float v )
         "void GAME_EXPORT TriVertex3f( float x, float y, float z )",
         "static void R_SubmitTriVertex( float x, float y, float z, const finalvert_t *projected )",
     )
-    for slot in ("vertcount", "n"):
-        vertex = vertex.replace(
-            f"R_SetupFinalVert( &triv[{slot}], x, y, z, light << 8, s, t );",
-            f"R_AssignTriVertex( &triv[{slot}], x, y, z, projected );",
-        )
-    adapt(projected, projected, {text[start:end]: """static inline void R_AssignTriVertex(
-	finalvert_t *vertex, float x, float y, float z, const finalvert_t *projected )
+    vertex, placed = re.subn(r"\bsetup\( (&triv\[\w+\]), x, y, z, light << 8, s, t \);",
+                             r"if( projected )\n\t\t\tR_PlaceTriVertex( \1, projected );\n"
+                             r"\t\telse\n\t\t\tsetup( \1, x, y, z, light << 8, s, t );", vertex)
+    if placed != 3:
+        raise ValueError("Unexpected TriVertex3f")
+    adapt(projected, projected, {text[start:end]: """static inline void R_PlaceTriVertex( finalvert_t *vertex, const finalvert_t *projected )
 {
-	if( projected )
-	{
-		*vertex = *projected;
-		vertex->l = light << 8;
-		vertex->s = s << 16;
-		vertex->t = t << 16;
-	}
-	else
-		R_SetupFinalVert( vertex, x, y, z, light << 8, s, t );
+	*vertex = *projected;
+	vertex->l = light << 8;
+	vertex->s = s << 16;
+	vertex->t = t << 16;
 }
 
 """ + vertex + """
@@ -1507,24 +1501,18 @@ static qboolean R_StudioOutside( const vec3_t mins, const vec3_t maxs )
 	return outside != 0;
 }
 
-static qboolean R_StudioOccluded( const vec3_t mins, const vec3_t maxs )
+// Points are right, up and forward of the eye.
+qboolean R_PointsHidden( const vec3_t *points, int count )
 {
-	cl_entity_t *e = RI.currententity;
-	if( !d_pzbuffer || e == tr.viewent || e->curstate.rendermode != kRenderNormal )
+	if( !d_pzbuffer )
 		return false;
 	float umin = 1e9f, umax = -1e9f, vmin = 1e9f, vmax = -1e9f, znear = 1e9f;
-	for( int i = 0; i < 8; i++ )
+	for( int i = 0; i < count; i++ )
 	{
-		vec3_t corner, local;
-		corner[0] = ( i & 1 ) ? mins[0] : maxs[0];
-		corner[1] = ( i & 2 ) ? mins[1] : maxs[1];
-		corner[2] = ( i & 4 ) ? mins[2] : maxs[2];
-		VectorSubtract( corner, RI.rvp.vieworigin, local );
-		const float z = DotProduct( local, RI.vforward );
+		const float z = points[i][2];
 		if( z < 8.0f )
 			return false;
-		const float x = DotProduct( local, RI.vright ), y = -DotProduct( local, RI.vup );
-		const float u = x * aliasxscale / z + aliasxcenter, v = y * aliasyscale / z + aliasycenter;
+		const float u = points[i][0] * aliasxscale / z + aliasxcenter, v = aliasycenter - points[i][1] * aliasyscale / z;
 		if( u < umin ) umin = u;
 		if( u > umax ) umax = u;
 		if( v < vmin ) vmin = v;
@@ -1549,6 +1537,29 @@ static qboolean R_StudioOccluded( const vec3_t mins, const vec3_t maxs )
 	return true;
 }
 
+qboolean R_BoxHidden( const vec3_t mins, const vec3_t maxs )
+{
+	vec3_t points[8];
+	for( int i = 0; i < 8; i++ )
+	{
+		const vec3_t local =
+		{
+			(( i & 1 ) ? mins[0] : maxs[0] ) - RI.rvp.vieworigin[0],
+			(( i & 2 ) ? mins[1] : maxs[1] ) - RI.rvp.vieworigin[1],
+			(( i & 4 ) ? mins[2] : maxs[2] ) - RI.rvp.vieworigin[2],
+		};
+		TransformVector( local, points[i] );
+	}
+	return R_PointsHidden( (const vec3_t *)points, 8 );
+}
+
+static qboolean R_StudioOccluded( const vec3_t mins, const vec3_t maxs )
+{
+	const cl_entity_t *e = RI.currententity;
+	return e != tr.viewent && ( e->curstate.rendermode == kRenderNormal || e->curstate.rendermode == kRenderTransAlpha ) &&
+		R_BoxHidden( mins, maxs );
+}
+
 static qboolean R_StudioComputeBBox( vec3_t bbox[8] )
 """,
         "\t\treturn false;  // model culled\n": """\t\treturn false;  // model culled
@@ -1562,6 +1573,173 @@ static qboolean R_StudioComputeBBox( vec3_t bbox[8] )
 				return false;
 		}
 	}
+""",
+    })
+
+
+def solid_plants(output):
+    # Maps mark trees and bushes "with holes" (de_airstrip: 67 models). Drawn like glass they took one
+    # core and one colour per triangle, and left no depth. Without fading that mode only asks for the
+    # holes, and the way players are drawn has them too.
+    studio = output / "r_studio.c"
+    adapt(studio, studio, {
+        "static void GL_StudioSetRenderMode( int rendermode )\n{\n": """static void GL_StudioSetRenderMode( int rendermode )
+{
+	if( rendermode == kRenderTransAlpha && tr.blend >= 1.0f )
+		rendermode = kRenderNormal;
+""",
+    })
+
+
+def occlude_brush_models(output):
+    # The same for windows, fences and plants. de_airstrip has 125 plants with holes, and each of
+    # them is clipped to the map and scanned on its own, also when it stands behind a building.
+    # The box is a bound of the faces as they are drawn: a rotated one is tested in its turned box.
+    main = output / "r_main.c"
+    adapt(main, main, {
+        "\tif( !topnode )\n\t\treturn;         // no part in a visible leaf\n\n\tR_BeginEdgeFrame();\n":
+            """\tif( !topnode )
+		return;         // no part in a visible leaf
+
+	if( r_studio_occlusion )
+	{
+		xash_brush_tested++;
+		if( R_BoxHidden( minmaxs, minmaxs + 3 ))
+		{
+			xash_brush_hidden++;
+			if( r_studio_occlusion == 2 )
+				return;
+		}
+	}
+
+	R_BeginEdgeFrame();
+""",
+        "void R_DrawBrushModel( cl_entity_t *pent )\n{\n": """extern int r_studio_occlusion;
+extern unsigned xash_brush_tested, xash_brush_hidden;
+extern qboolean R_BoxHidden( const vec3_t mins, const vec3_t maxs );
+
+void R_DrawBrushModel( cl_entity_t *pent )
+{
+""",
+    })
+
+
+def skip_hidden_faces(output):
+    # An entity in view still has faces behind walls. Clipping one to the map, scanning its edges and
+    # walking its pixels costs the same as for a face in view. Only the passes after the world may ask:
+    # before that the depth buffer holds the picture before this one.
+    bsp = output / "r_bsp.c"
+    adapt(bsp, bsp, {
+        "static qboolean R_BrushFaceOutside( const bedge_t *edges, int count )":
+            """extern int r_studio_occlusion;
+extern qboolean alphaspans;
+extern qboolean R_PointsHidden( const vec3_t *points, int count );
+
+static qboolean R_BrushFaceHidden( const bedge_t *edges, int count )
+{
+	vec3_t points[16];
+	if( !alphaspans || count > 16 || r_studio_occlusion != 2 )
+		return false;
+	for( int i = 0; i < count; i++ )
+	{
+		vec3_t local;
+		VectorSubtract( edges[i].v[0]->position, tr.modelorg, local );
+		TransformVector( local, points[i] );
+	}
+	return R_PointsHidden( (const vec3_t *)points, count );
+}
+
+static qboolean R_BrushFaceOutside( const bedge_t *edges, int count )""",
+        "if( !R_BrushFaceOutside( pbedge, j ))": "if( !R_BrushFaceOutside( pbedge, j ) && !R_BrushFaceHidden( pbedge, j ))",
+    })
+
+
+def share_hole_spans(output):
+    # Faces of plants, fences and glass one after the other, but the rows of a large one on both cores.
+    # The rows of one face never overlap, so the picture stays the same.
+    edge = output / "r_edge.c"
+    adapt(edge, edge, {
+        "static void D_AlphaSurf( surf_t *s )": """extern void xash_parallel_for( void (*fn)( void *, int, int ), void *context, int count, int chunk );
+
+typedef struct
+{
+	espan_t *parts[8];
+	int      rendermode, alpha;
+} hole_spans_t;
+
+static void D_DrawHoleSpans( void *context, int begin, int end )
+{
+	const hole_spans_t *job = context;
+	for( int i = begin; i < end; i++ )
+	{
+		if( job->rendermode == kRenderTransAlpha )
+			D_AlphaSpans16( job->parts[i] );
+		else if( job->rendermode == kRenderTransAdd )
+			D_AddSpans16( job->parts[i] );
+		else
+			D_BlendSpans16( job->parts[i], job->alpha );
+	}
+}
+
+static void D_ShareHoleSpans( espan_t *spans, int alpha )
+{
+	hole_spans_t job = { { spans }, RI.currententity->curstate.rendermode, alpha };
+	int pixels = 0, count = 1;
+	for( const espan_t *span = spans; span; span = span->pnext )
+		pixels += span->count;
+	if( pixels >= 1200 )
+	{
+		const int share = Q_max( pixels / 8, 400 );
+		int part = 0;
+		// The list is not used again after this face, it can stay cut.
+		for( espan_t *span = spans, *next; span; span = next )
+		{
+			next = span->pnext;
+			part += span->count;
+			if( part > share && next && count < 8 )
+			{
+				span->pnext = NULL;
+				job.parts[count++] = next;
+				part = 0;
+			}
+		}
+	}
+	if( count > 1 )
+		xash_parallel_for( D_DrawHoleSpans, &job, count, 1 );
+	else
+		D_DrawHoleSpans( &job, 0, 1 );
+}
+
+static void D_AlphaSurf( surf_t *s )""",
+        """		if( RI.currententity->curstate.rendermode == kRenderTransAlpha )
+			D_AlphaSpans16( s->spans );
+		else if( RI.currententity->curstate.rendermode == kRenderTransAdd )
+			D_AddSpans16( s->spans );
+		else
+			D_BlendSpans16( s->spans, alpha );
+""": "\t\tD_ShareHoleSpans( s->spans, alpha );\n",
+    })
+    # Most of these pixels are behind something: look at the depth before the picture of the face.
+    scan = output / "r_scan.c"
+    adapt(scan, scan, {
+        """					btemp = *( pbase + ( s >> 16 ) + ( t >> 16 ) * cachewidth );
+					if( btemp != TRANSPARENT_COLOR )
+					{
+						if( *pz <= ( izi >> 16 ))
+						{
+							*pdest = btemp;
+							*pz = izi >> 16;
+						}
+					}
+""": """					if( *pz <= ( izi >> 16 ))
+					{
+						btemp = *( pbase + ( s >> 16 ) + ( t >> 16 ) * cachewidth );
+						if( btemp != TRANSPARENT_COLOR )
+						{
+							*pdest = btemp;
+							*pz = izi >> 16;
+						}
+					}
 """,
     })
 
@@ -3288,15 +3466,19 @@ def main():
         optimize_vertex_and_clip(root / "ref/soft", output)
         single_precision_rounding(root / "ref/soft", output)
         clip_brush_faces(output)
+        skip_hidden_faces(output)
         defer_studio_attributes(output)
         subpixel_triangles(root / "ref/soft", output, compact_header)
         occlude_studio_models(output)
+        solid_plants(output)
+        occlude_brush_models(output)
         studio_light_table(output)
         parallel_studio_vertices(output)
         fast_skybox(output)
         wide_span_steps(root / "ref/soft", output)
         centred_dither(output)
         parallel_world_spans(output)
+        share_hole_spans(output)
         fast_screen_fade(root / "ref/soft", output)
         float_sincos(root, output)
         grow_surface_cache(output)

@@ -143,7 +143,7 @@ Frame rates on the board, on Valve's server on the PC, during play and therefore
 | the same, 256x150 | 22.5 ms (44.5 FPS) | 17.9 ms (56 FPS) |
 | `de_dust2`, in play, pistol in hand, four team mates near, 400x240 | not measured | 32.3 ms (31 FPS) |
 | the same, 256x150 | not measured | 22.1 ms (45 FPS) |
-| `de_airstrip`, team menu, 12 plants in view, 400x240 | 10 to 11 FPS in play | 53 ms (19 FPS) |
+| `de_airstrip`, team menu, 400x240 (faster since, see below) | 10 to 11 FPS in play | 53 ms (19 FPS) |
 | the same, 256x150 | not measured | 41.6 ms (24 FPS) |
 
 In play the last change alone, the view test for models, took 256x150 from 27.2 to 22.1 ms and 400x240 from 37.9 to
@@ -210,10 +210,32 @@ from inside, and loading a map from there; the memory-checked build found nothin
 | 256x150 | 40.9 ms | 59.5 ms |
 | 400x240 | 52.3 ms | 69.5 ms |
 
+**Trees that nobody saw, and walls that were drawn for nothing.** `de_airstrip` has 67 trees and bushes as models and 125
+fences, scaffolds and plants as parts of the map, all marked "with holes".
+
+- Models that are not drawn as solid were missing altogether: their corners all landed on the zero point of the map. One
+  of this port's own speed-ups did that, by a text replacement that no longer matched and did not say so; now the build
+  stops in that case. Trees, fading bodies and the hologram that explains the training course (`t0a0`) are back.
+- Trees and bushes are drawn the way players are, on both cores, with holes, light and depth.
+- Parts of the map and their single faces are skipped when they are behind a wall, and large ones are drawn on both cores.
+
+| `de_airstrip`, same view of the team menu, board | Before, no trees | After, with trees |
+|---|---|---|
+| 400x240 | 53.1 ms (19 FPS) | 45.4 ms (22 FPS) |
+| 256x150 | 41.4 ms (24 FPS) | 33.9 ms (29 FPS) |
+
+Where players start, with a dozen trees around, it is 52 ms before and 55 ms after at 400x240, 39 ms both times at
+256x150; the starting places differ by a few steps.
+
+Checked in the simulator by drawing each part the old way and the new way and comparing every pixel, on `de_airstrip`,
+`cs_havana`, `de_torn`, `cs_estate`, `cs_office` and `cs_assault`: no pixel of a skipped face was visible. About one in a
+thousand parts of `de_airstrip` differs in a row of 10 to 60 pixels, where two of its faces that are in view touch: which of
+them wins there was a matter of chance before, too. Hidden models: 1,800 skipped, none visible. The memory-checked build
+found nothing.
+
 **Open, in this order:**
 
-1. Models in view: `de_airstrip` spends 25 ms per frame on 12 plants at 400x240; a visible player costs bones for four
-   blended poses.
+1. A visible player costs bones for four blended poses.
 2. Not tried on the board: the player setup page since its fix, touch, saves, a hub, the LAN list, a lost connection, a
    series of map changes, a full server, the Steam broker.
 
