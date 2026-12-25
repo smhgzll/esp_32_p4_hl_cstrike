@@ -4,8 +4,8 @@ Half-Life (campaign and deathmatch) and a Counter-Strike 1.6 client for the **Wa
 Everything runs on the board: game, prediction, rendering, sound and input. It joins Xash3D and GoldSrc servers over
 Wi-Fi.
 
-> **State on 25 December 2026: Half-Life runs on the board at about 30 to 40 FPS in the default size, and joins servers
-> on the local network over Wi-Fi.** Counter-Strike has joined its first server there; playing it has not been measured.
+> **State on 25 December 2026: Half-Life and Counter-Strike 1.6 run on the board and join servers on the local network
+> over Wi-Fi.** `de_dust2` runs at about 45 FPS in the default size and 31 FPS at 400x240 with a few players near.
 > The rest was tested on a PC with the firmware's own sources and the board's memory limits. [TESTS.md](TESTS.md) says
 > what ran where, with the measured frame times.
 

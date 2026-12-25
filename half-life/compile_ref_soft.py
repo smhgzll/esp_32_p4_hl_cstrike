@@ -618,6 +618,7 @@ def resizable_screen(output):
 // The next frame allocates them again, in the size of that time.
 void R_ReleaseScreen( void )
 {
+	xash_picture_needed();
 	free( d_pzbuffer );
 	free( vid.buffer );
 	d_pzbuffer = NULL;
@@ -681,8 +682,13 @@ void R_DropTexture( int texnum );""",
     adapt(header, header, {pixels: pixels + "\tpixel_t        *palette;    // set when pixels are bytes: their colours\n"})
     image = output / "r_image.c"
     adapt(image, image, {
-        "static void GL_ReleaseUploadedPixels( image_t *tex )\n{\n": """static void GL_ReleaseUploadedPixels( image_t *tex )
+        "static void GL_ReleaseUploadedPixels( image_t *tex )\n{\n": """void R_FinishTriangles( void );
+void R_ForgetSmallPictures( const image_t *tex );
+
+static void GL_ReleaseUploadedPixels( image_t *tex )
 {
+	R_FinishTriangles(); // they may use it
+	R_ForgetSmallPictures( tex );
 	if( tex->palette )
 	{
 		Mem_Free( tex->palette ); // the pixels follow it
@@ -1241,8 +1247,107 @@ static void D_SkyboxFillSurface( surf_t *surf )
 	}
 
 """,
-        "\t\t\tpdest[u] = D_SkyboxSample( dir );\n": "\t\t\tpdest[u] = D_SkyboxSampleFast( dir, faces );\n",
     })
+    text = edge.read_text(encoding="utf-8")
+    begin = text.index("\tfor( espan_t *span = surf->spans; span; span = span->pnext )\n", text.index("\t\t\t\tpdest[u] = (pixel_t)flat_color;"))
+    end = text.index("\n}\n", begin)
+    text = text[:begin] + """\tmemcpy( sky_faces, faces, sizeof( sky_faces ));
+	int count = 0;
+	for( espan_t *span = surf->spans; span; span = span->pnext )
+	{
+		if( count == ARRAYSIZE( sky_spans ))
+		{
+			xash_parallel_for( D_SkyboxFillSpans, NULL, count, 8 );
+			count = 0;
+		}
+		sky_spans[count++] = span;
+	}
+	xash_parallel_for( D_SkyboxFillSpans, NULL, count, 8 );""" + text[end:]
+    text = text.replace("static void D_SkyboxFillSurface( surf_t *surf )\n", """extern void xash_parallel_for( void (*fn)( void *, int, int ), void *context, int count, int chunk );
+static const image_t *sky_faces[SKYBOX_MAX_SIDES];
+static const espan_t *sky_spans[256];
+
+// Where a ray meets the cube: the face, and the texel in 16.16. -1 for a ray along the face.
+static inline int D_SkyboxTexel( const float *dir, int *s, int *t )
+{
+	const int axis = D_SkyboxAxisFast( dir );
+	int       j = vec_to_st[axis][2];
+	const float dv = ( j > 0 ) ? dir[j - 1] : -dir[-j - 1];
+
+	if( dv == 0.0f )
+		return -1;
+
+	const float   scale = 0.5f / dv;
+	const image_t *tex = sky_faces[axis];
+
+	j = vec_to_st[axis][0];
+	const float fs = 0.5f + ( ( j < 0 ) ? -dir[-j - 1] : dir[j - 1] ) * scale;
+	j = vec_to_st[axis][1];
+	const float ft = 0.5f - ( ( j < 0 ) ? -dir[-j - 1] : dir[j - 1] ) * scale;
+
+	const int ts = bound( 0.0f, fs, 1.0f ) * ( tex->width << 16 ), tt = bound( 0.0f, ft, 1.0f ) * ( tex->height << 16 );
+
+	*s = Q_min( ts, ( tex->width << 16 ) - 1 );
+	*t = Q_min( tt, ( tex->height << 16 ) - 1 );
+	return axis;
+}
+
+static void D_SkyboxFillSpans( void *context, int begin, int end )
+{
+	(void)context;
+	for( ; begin < end; begin++ )
+	{
+		const espan_t *span = sky_spans[begin];
+		pixel_t       *pdest = d_viewbuffer + r_screenwidth * span->v + span->u;
+		int           count = span->count;
+		vec3_t        dir, dstep;
+
+		// sample at pixel centers, not corners
+		const float dy = ( ycenter - ( span->v + 0.5f )) * yscaleinv;
+		const float dx = (( span->u + 0.5f ) - xcenter ) * xscaleinv;
+
+		VectorCopy( RI.base_vpn, dir );
+		VectorMA( dir, dx, RI.base_vright, dir );
+		VectorMA( dir, dy, RI.base_vup, dir );
+		VectorScale( RI.base_vright, xscaleinv, dstep );
+
+		// Divide for every eighth pixel and go straight between them, less than half a texel off.
+		int s, t, axis = D_SkyboxTexel( dir, &s, &t );
+
+		while( count > 0 )
+		{
+			vec3_t    next;
+			int       nexts, nextt;
+			const int run = Q_min( count, 8 );
+
+			VectorMA( dir, 8.0f, dstep, next );
+			const int nextaxis = D_SkyboxTexel( next, &nexts, &nextt );
+
+			if( axis >= 0 && axis == nextaxis )
+			{
+				const image_t *tex = sky_faces[axis];
+				const pixel_t *pixels = tex->pixels[0];
+				const int     width = tex->width, sstep = ( nexts - s ) / 8, tstep = ( nextt - t ) / 8;
+
+				for( int i = 0; i < run; i++, s += sstep, t += tstep )
+					pdest[i] = pixels[( t >> 16 ) * width + ( s >> 16 )];
+			}
+			else for( int i = 0; i < run; i++ ) // over an edge of the cube
+			{
+				pdest[i] = D_SkyboxSampleFast( dir, sky_faces );
+				VectorAdd( dir, dstep, dir );
+			}
+			VectorCopy( next, dir );
+			s = nexts, t = nextt, axis = nextaxis;
+			pdest += run;
+			count -= run;
+		}
+	}
+}
+
+static void D_SkyboxFillSurface( surf_t *surf )
+""", 1)
+    edge.write_text(text, encoding="utf-8")
 
 
 def occlude_studio_models(output):
@@ -1253,10 +1358,52 @@ def occlude_studio_models(output):
     # 10% closer. The view model, non-opaque models and boxes crossing the
     # camera plane are always drawn. r_studio_occlusion: 0 off, 1 count only, 2 cull.
     studio = output / "r_studio.c"
+    # The software renderer has no view test for models either (R_CullModel is
+    # defined as 0): everything in the visible set was animated and lit, also
+    # behind the viewer.
+    # A player's box ends at the body: a rifle reaches 25 units further, and it
+    # may be all that shows of somebody behind a corner.
     adapt(studio, studio, {
+        "\tif( !bbox && R_CullModel( e, studio_mins, studio_maxs ))\n": """\tif( !bbox && e->player )
+	{
+		const vec3_t weapon = { 28.0f, 28.0f, 12.0f };
+
+		VectorSubtract( studio_mins, weapon, studio_mins );
+		VectorAdd( studio_maxs, weapon, studio_maxs );
+	}
+
+	if( !bbox && R_StudioOutside( studio_mins, studio_maxs ))
+""",
         "static qboolean R_StudioComputeBBox( vec3_t bbox[8] )\n": """// Defined by the port (video_esp32.c) so diagnostics can read and set them.
 extern int r_studio_occlusion;
 extern unsigned xash_studio_tested, xash_studio_hidden;
+
+// All corners beyond the same side of the picture, with a few pixels to spare, or behind the viewer.
+static qboolean R_StudioOutside( const vec3_t mins, const vec3_t maxs )
+{
+	if( RI.currententity == tr.viewent || !FBitSet( RI.rvp.flags, RF_DRAW_WORLD ))
+		return false;
+	unsigned outside = 31;
+	for( int i = 0; i < 8 && outside; i++ )
+	{
+		const vec3_t local =
+		{
+			(( i & 1 ) ? mins[0] : maxs[0] ) - RI.rvp.vieworigin[0],
+			(( i & 2 ) ? mins[1] : maxs[1] ) - RI.rvp.vieworigin[1],
+			(( i & 4 ) ? mins[2] : maxs[2] ) - RI.rvp.vieworigin[2],
+		};
+		const float z = DotProduct( local, RI.vforward );
+		const float x = DotProduct( local, RI.vright ) * aliasxscale, y = -DotProduct( local, RI.vup ) * aliasyscale;
+		unsigned side = 0;
+		if( x + ( aliasxcenter + 4.0f ) * z < 0.0f ) side |= 1;
+		if( x + ( aliasxcenter - vid.width - 4.0f ) * z > 0.0f ) side |= 2;
+		if( y + ( aliasycenter + 4.0f ) * z < 0.0f ) side |= 4;
+		if( y + ( aliasycenter - vid.height - 4.0f ) * z > 0.0f ) side |= 8;
+		if( z < 0.0f ) side |= 16;
+		outside &= side;
+	}
+	return outside != 0;
+}
 
 static qboolean R_StudioOccluded( const vec3_t mins, const vec3_t maxs )
 {
@@ -2213,6 +2360,7 @@ void D_QueueSolidSpans( espan_t *pspan )
     scan.write_text(text + packet, encoding="utf-8")
     edge = output / "r_edge.c"
     adapt(edge, edge, {
+        "void D_DrawSurfaces( void )\n{\n": "void D_DrawSurfaces( void )\n{\n\txash_picture_needed();\n",
         "static void D_SolidSurf( surf_t *s )":
             "extern void D_QueueSolidSpans( espan_t * );\nextern void D_FinishSolidSpans( void );\n\n"
             "static void D_SolidSurf( surf_t *s )",
@@ -2234,7 +2382,26 @@ def fast_screen_fade(source, output):
     anchor = "\tR_DrawStretchPicImplementation( x + vid.offset2d[0]"
     adapt(source / "r_draw.c", output / "r_draw.c", {
         # A smaller HUD skips source pixels, and with them the thin lines of digits and letters.
-        "static void R_DrawStretchPicImplementation(": """// The source pixels that share one on the screen: halfway between their average, which loses thin bright lines,
+        "static void R_DrawStretchPicImplementation(": """// The renderer's color is RRRGGGBB GBRGBRGB, the panel's is 565.
+static inline unsigned R_Color565( pixel_t p )
+{
+	return vid.screen_major[p >> 8] | vid.screen_minor[p & 255];
+}
+
+static inline pixel_t R_PackColor( unsigned r, unsigned g, unsigned b )
+{
+	static byte low[256]; // GBRGBRGB for the low bits rrgggbbb
+
+	if( !low[255] )
+	{
+		for( int i = 0; i < 256; i++ )
+			low[i] = MOVE_BIT( i, 5, 7 ) | MOVE_BIT( i, 2, 6 ) | MOVE_BIT( i, 7, 5 ) | MOVE_BIT( i, 4, 4 ) |
+				MOVE_BIT( i, 1, 3 ) | MOVE_BIT( i, 6, 2 ) | MOVE_BIT( i, 3, 1 ) | MOVE_BIT( i, 0, 0 );
+	}
+	return ( r >> 2 ) << 13 | ( g >> 3 ) << 10 | ( b >> 3 ) << 8 | low[( r & 3 ) << 6 | ( g & 7 ) << 3 | ( b & 7 )];
+}
+
+// The source pixels that share one on the screen: halfway between their average, which loses thin bright lines,
 // and the brightest, which fills outlined digits.
 static pixel_t R_MergePixels( const pixel_t *source, int columns, int rows, int width, qboolean transparent )
 {
@@ -2245,10 +2412,10 @@ static pixel_t R_MergePixels( const pixel_t *source, int columns, int rows, int 
 	{
 		for( int i = 0; i < columns; i++ )
 		{
-			const pixel_t p = transparent ? source[i] << 3 : source[i]; // RRRGGGBB rrgggbbb of a 565 color
+			const pixel_t p = transparent ? source[i] << 3 : source[i];
 			if( !p ) continue; // most of a digit or letter: black adds nothing
-			const int part[4] = { ( p >> 11 & 28 ) | ( p >> 6 & 3 ), ( p >> 7 & 56 ) | ( p >> 3 & 7 ),
-				( p >> 5 & 24 ) | ( p & 7 ), transparent ? source[i] >> 13 : 7 };
+			const unsigned color = R_Color565( p );
+			const int      part[4] = { color >> 11, color >> 5 & 63, color & 31, transparent ? source[i] >> 13 : 7 };
 
 			if( !part[3] ) continue;
 			for( int c = 0; c < 4; c++ )
@@ -2263,21 +2430,218 @@ static pixel_t R_MergePixels( const pixel_t *source, int columns, int rows, int 
 	for( int c = 0; c < 4; c++ )
 		sum[c] = ( sum[c] + most[c] * count ) / ( 2 * count );
 
-	const unsigned p = ( sum[0] >> 2 ) << 13 | ( sum[1] >> 3 ) << 10 | ( sum[2] >> 3 ) << 8 |
-		( sum[0] & 3 ) << 6 | ( sum[1] & 7 ) << 3 | ( sum[2] & 7 );
+	const unsigned p = R_PackColor( sum[0], sum[1], sum[2] );
 	return transparent ? sum[3] << 13 | p >> 3 : p;
 }
 
+// The HUD draws the same small pictures in every frame: keep them in the size of the screen.
+#define SMALL_PICTURES 256 // a power of two
+#define SMALL_PIXELS   ( 32 * 1024 )
+
+static struct
+{
+	const pixel_t *source; // the whole picture, NULL: free
+	short         s1, t1, s2, t2, w, h;
+	int           first;
+} small_pictures[SMALL_PICTURES];
+static pixel_t small_pixels[SMALL_PIXELS];
+static int     small_count, small_used;
+
+static void R_ForgetAllSmallPictures( void )
+{
+	memset( small_pictures, 0, sizeof( small_pictures ));
+	small_count = small_used = 0;
+}
+
+// The pixels of this texture are about to be released.
+void R_ForgetSmallPictures( const image_t *tex )
+{
+	if( !small_count )
+		return;
+	for( int i = 0; i < SMALL_PICTURES; i++ )
+	{
+		const pixel_t *source = small_pictures[i].source;
+
+		if( source && ( source == tex->pixels[0] || source == tex->alpha_pixels ))
+		{
+			R_ForgetAllSmallPictures(); // textures seldom leave during play
+			return;
+		}
+	}
+}
+
+static const pixel_t *R_SmallPicture( const pixel_t *source, int width, int s1, int t1, int s2, int t2, int w, int h,
+	qboolean transparent )
+{
+	unsigned i = ((uintptr_t)source >> 5 ) * 31 + s1 * 7 + t1 * 131 + w * 17 + h;
+
+	if( small_count > SMALL_PICTURES * 3 / 4 || small_used + w * h > SMALL_PIXELS )
+		R_ForgetAllSmallPictures();
+	for( i %= SMALL_PICTURES; small_pictures[i].source; i = ( i + 1 ) % SMALL_PICTURES )
+	{
+		if( small_pictures[i].source == source && small_pictures[i].s1 == s1 && small_pictures[i].t1 == t1 &&
+			small_pictures[i].s2 == s2 && small_pictures[i].t2 == t2 && small_pictures[i].w == w && small_pictures[i].h == h )
+			return small_pixels + small_pictures[i].first;
+	}
+
+	pixel_t    *dest = small_pixels + small_used;
+	const uint fstep = (( s2 - s1 ) << 16 ) / w;
+
+	small_pictures[i].source = source;
+	small_pictures[i].s1 = s1, small_pictures[i].t1 = t1, small_pictures[i].s2 = s2, small_pictures[i].t2 = t2;
+	small_pictures[i].w = w, small_pictures[i].h = h;
+	small_pictures[i].first = small_used;
+	small_count++;
+	small_used += w * h;
+	for( int v = 0; v < h; v++ )
+	{
+		const int sv = v * ( t2 - t1 ) / h + t1;
+		const int rows = (( v + 1 ) * ( t2 - t1 ) - 1 ) / h + t1 - sv + 1;
+		uint      f = 0;
+
+		for( int u = 0; u < w; u++, f += fstep )
+			*dest++ = R_MergePixels( source + sv * width + s1 + ( f >> 16 ), (( f + fstep - 1 ) >> 16 ) - ( f >> 16 ) + 1,
+				rows, width, transparent );
+	}
+	return dest - w * h;
+}
+
+// With all bits. vid.addmap and vid.modmap have eight for a color, which turns the HUD's dim orange into red.
+static inline pixel_t R_AddColor( pixel_t screen, unsigned r, unsigned g, unsigned b )
+{
+	const unsigned color = R_Color565( screen );
+
+	r += color >> 11, g += color >> 5 & 63, b += color & 31;
+	return R_PackColor( Q_min( r, 31 ), Q_min( g, 63 ), Q_min( b, 31 ));
+}
+
+// Most of the HUD: added to the picture, so black needs no work.
+static void R_AddRow( pixel_t *dest, const pixel_t *source, int w, uint fstep, qboolean transparent )
+{
+	const unsigned color = R_Color565( vid.color ), alpha = vid.alpha;
+	const unsigned red = ( color >> 11 ) + 1, green = ( color >> 5 & 63 ) + 1, blue = ( color & 31 ) + 1;
+	unsigned  added = 0, last = 0; // green << 21 | red << 11 | blue: room for a carry above each
+	uint      f = 0;
+
+	for( int u = 0; u < w; u++, f += fstep )
+	{
+		pixel_t src = source[f >> 16];
+
+		if( transparent )
+		{
+			if( !( alpha & src >> 13 ))
+				continue;
+			src <<= 3;
+		}
+		if( !src )
+			continue;
+		if( src != last ) // the radar is mostly one color
+		{
+			const unsigned c = R_Color565( src );
+			added = (( c >> 5 & 63 ) * green >> 6 ) << 21 | (( c >> 11 ) * red >> 5 ) << 11 | ( c & 31 ) * blue >> 5;
+			last = src;
+		}
+		unsigned sum = R_Color565( dest[u] );
+		sum = (( sum | sum << 16 ) & 0x07e0f81f ) + added;
+		const unsigned over = sum & 0x08010020;
+		if( over )
+			sum |= over - (( over & 0x00010020 ) >> 5 ) - (( over & 0x08000000 ) >> 6 );
+		dest[u] = R_PackColor( sum >> 11 & 31, sum >> 21 & 63, sum & 31 );
+	}
+}
+
+typedef struct
+{
+	pixel_t       *dest;
+	const pixel_t *source;
+	int           w, h, stride, skip, t1, t2;
+	uint          fstep;
+	qboolean      transparent;
+} added_picture_t;
+
+static void R_AddRows( void *context, int first, int end )
+{
+	const added_picture_t *p = context;
+
+	for( int v = first; v < end; v++ )
+		R_AddRow( p->dest + v * vid.rowbytes, p->source + (( p->skip + v ) * ( p->t2 - p->t1 ) / p->h + p->t1 ) * p->stride,
+			p->w, p->fstep, p->transparent );
+}
+
+extern void xash_parallel_for( void (*fn)( void *, int, int ), void *context, int count, int chunk );
+
 static void R_DrawStretchPicImplementation(""",
-        "\t\tuint fstep = (( s2 - s1 ) << 16 ) / w;\n": """\t\tuint fstep = (( s2 - s1 ) << 16 ) / w;
-		const int rows = (( skip + v + 1 ) * ( t2 - t1 ) - 1 ) / h + t1 - (int)sv + 1;
-		// not the radar: that takes 10 ms and has nothing to lose
-		const qboolean shrink = vid.rendermode == kRenderTransAdd && w * h <= 1024 && ( rows > 1 || fstep > 0x10000 );
+        "#pragma omp parallel for schedule(static)\n\tfor( int v = 0; v < height; v++ )\n\t{\n\t\tint     alpha1 = vid.alpha;\n": """\
+	if( vid.rendermode == kRenderTransAdd )
+	{
+		if( !vid.alpha )
+			return;
+
+		uint fstep = (( s2 - s1 ) << 16 ) / w;
+		int  stride = pic->width;
+
+		// Not the radar: that would take 10 ms and has nothing to lose.
+		if( w * h <= 1024 && !skip && height == h && ( t2 - t1 > h || fstep > 0x10000 ))
+		{
+			buffer = (pixel_t *)R_SmallPicture( buffer, pic->width, s1, t1, s2, t2, w, h, transparent );
+			s1 = t1 = 0, t2 = h, stride = w, fstep = 0x10000;
+		}
+		added_picture_t p = { vid.buffer + y * vid.rowbytes + x, buffer + s1, w, h, stride, skip, t1, t2, fstep, transparent };
+		if( w * height > 1024 )
+			xash_parallel_for( R_AddRows, &p, height, 8 );
+		else
+			R_AddRows( &p, 0, height );
+		return;
+	}
+
+	for( int v = 0; v < height; v++ )
+	{
+		int     alpha1 = vid.alpha;
 """,
-        "\t\t\tpixel_t src = source[f >> 16];\n": """\t\t\tpixel_t src = shrink ? R_MergePixels( source + ( f >> 16 ),
-				(( f + fstep - 1 ) >> 16 ) - ( f >> 16 ) + 1, rows, pic->width, transparent ) : source[f >> 16];
+        """			if( vid.rendermode == kRenderTransAdd )
+			{
+				pixel_t screen = dest[u];
+				dest[u] = vid.addmap[( src & 0xff00 ) | ( screen >> 8 )] << 8 | ( screen & 0xff ) | (( src & 0xff ) >> 0 );
+			}
+			else if( vid.rendermode == kRenderScreenFadeModulate )
+			{
+				pixel_t screen = dest[u];
+				dest[u] = BLEND_COLOR( screen, vid.color );
+			}
+			else if( alpha < 7 ) //""": """			if( vid.rendermode == kRenderScreenFadeModulate )
+			{
+				pixel_t screen = dest[u];
+				dest[u] = BLEND_COLOR( screen, vid.color );
+			}
+			else if( alpha < 7 ) //""",
+        """			if( vid.rendermode == kRenderTransAdd )
+			{
+				pixel_t screen = dest[u];
+				dest[u] = vid.addmap[( src & 0xff00 ) | ( screen >> 8 )] << 8 | ( screen & 0xff ) | (( src & 0xff ) >> 0 );
+			}
+			else if( alpha < 7 ) // && (vid.rendermode == kRenderTransAlpha || vid.rendermode == kRenderTransTexture ) )
+			{
+				pixel_t screen = dest[u];                    //  | 0xff & screen & src ;
+				dest[u] = BLEND_ALPHA( alpha, src, screen ); // vid.alphamap[( alpha << 16)|(src & 0xff00)|(screen>>8)] << 8 | (screen & 0xff) >> 3 | ((src & 0xff) >> 3);
+			}
+			else
+				dest[u] = src;
+		}
+	}
+}
+""": """			if( vid.rendermode == kRenderTransAdd )
+				dest[u] = R_AddColor( dest[u], R_Color565( src ) >> 11, R_Color565( src ) >> 5 & 63, R_Color565( src ) & 31 );
+			else if( alpha < 7 )
+				dest[u] = BLEND_ALPHA( alpha, src, dest[u] );
+			else
+				dest[u] = src;
+		}
+	}
+}
 """,
-        anchor: """	if( texnum == tr.whiteTexture && !pic->alpha_pixels && pic->pixels[0] &&
+        "void Draw_Fill( int x, int y, int w, int h )\n{\n": "void Draw_Fill( int x, int y, int w, int h )\n{\n\txash_picture_needed();\n",
+        anchor: """	xash_picture_needed();
+	if( texnum == tr.whiteTexture && !pic->alpha_pixels && pic->pixels[0] &&
 		vid.rendermode == kRenderTransTexture && x + vid.offset2d[0] == 0 &&
 		y + vid.offset2d[1] == 0 && w == vid.width && h == vid.height &&
 		s1 == 0 && t1 == 0 && s2 == 1 && t2 == 1 && width > 0 && height > 0 )
@@ -2346,6 +2710,7 @@ def subpixel_triangles(source, output, header):
     })
     triapi = output / "r_triapi.c"
     adapt(triapi, triapi, {
+        "\tRI.aliasvrect = aliasvrect;\n": "\textern void R_FinishTriangles( void );\n\tR_FinishTriangles();\n\n\tRI.aliasvrect = aliasvrect;\n",
         "\tfv->v = (int)floorf( y + 0.5f );\n": "\tfv->v = (int)floorf( y + 0.5f );\n"
             "\tfv->su = bound( 0, fv->u, vid.width ) * 16;\n\tfv->sv = bound( 0, fv->v, vid.height ) * 16;\n",
         "const int dv0_ab = fa->u - fb->u, dv1_ab = fa->v - fb->v;": "const int dv0_ab = fa->su - fb->su, dv1_ab = fa->sv - fb->sv;",
@@ -2394,37 +2759,90 @@ static inline int R_GradientAt( const gradient_t *g, float x, float y )
 	return bound( g->least, value, g->most );
 }
 
-/*
-================
-R_DrawTriangle
-================
-*/
-void R_DrawTriangle( void )
-{
-	static spanpackage_t spans[DPS_MAXSPANS];
-	const finalvert_t    *a = aliastriangleparms.a, *b = aliastriangleparms.b, *c = aliastriangleparms.c;
-	const int            abx = b->su - a->su, aby = b->sv - a->sv, acx = c->su - a->su, acy = c->sv - a->sv;
-	const int            area = abx * acy - acx * aby;
+// A model's triangles wait here until both cores draw them, each its own rows of the picture.
+#define MAX_TRIANGLES 768
+#define MAX_SKINS     64
+#define BANDS         6
 
-	if( area <= 0 )
-		return;
+typedef struct
+{
+	short su, sv;
+	int   s, t, l, zi;
+} corner_t;
+
+typedef struct
+{
+	const pixel_t *pixels;
+	int           width, height;
+} skin_t;
+
+static struct
+{
+	corner_t corner[3];
+	int      skin;
+} triangles[MAX_TRIANGLES];
+static struct { short first, end; } triangle_rows[MAX_TRIANGLES];
+static skin_t triangle_skins[MAX_SKINS];
+static int    triangle_count, skin_count, triangle_work;
+static int    row_work[MAXHEIGHT / 8 + 1]; // in pixels, by the middle row of a triangle
+static int    band_rows[BANDS + 1];
+
+extern void xash_parallel_for( void (*fn)( void *, int, int ), void *context, int count, int chunk );
+
+static inline void R_FillSpan( pixel_t *dest, short *z, int count, const skin_t *skin, int s, int t, int light, int zi,
+	int sstep, int tstep, int lstep, int zistep )
+{
+	const pixel_t *pixels = skin->pixels;
+	const int     width = skin->width;
+	const int64_t lasts = s + (int64_t)sstep * ( count - 1 ), lastt = t + (int64_t)tstep * ( count - 1 );
+	const int64_t limits = (int64_t)width << 16, limitt = (int64_t)skin->height << 16;
+	// Steps cut to whole numbers can leave the picture before the span ends.
+	const unsigned texels = s >= 0 && t >= 0 && lasts >= 0 && lastt >= 0 && s < limits && t < limitt &&
+		lasts < limits && lastt < limitt ? 0 : width * skin->height;
+
+	do
+	{
+		if(( zi >> 16 ) >= *z )
+		{
+			const int texel = ( t >> 16 ) * width + ( s >> 16 );
+
+			if( !texels || (unsigned)texel < texels )
+			{
+				const pixel_t src = pixels[texel];
+
+				if( src != TRANSPARENT_COLOR )
+				{
+					*dest = R_LightPixel( src, light );
+					*z = zi >> 16;
+				}
+			}
+		}
+		dest++, z++;
+		s += sstep, t += tstep;
+		light += lstep, zi += zistep;
+	}
+	while( --count );
+}
+
+// The rows of a triangle from `from` to `to`: drawn, or written to `span` for one of the span functions.
+static inline __attribute__((always_inline)) spanpackage_t *R_WalkTriangle( const corner_t *a, const corner_t *b,
+	const corner_t *c, const skin_t *skin, int from, int to, spanpackage_t *span )
+{
+	const int abx = b->su - a->su, aby = b->sv - a->sv, acx = c->su - a->su, acy = c->sv - a->sv;
 
 	// top to bottom
-	const finalvert_t *top = a, *middle = b, *bottom = c;
-	const finalvert_t *swap;
+	const corner_t *top = a, *middle = b, *bottom = c;
+	const corner_t *swap;
 
 	if( middle->sv < top->sv ) swap = top, top = middle, middle = swap;
 	if( bottom->sv < top->sv ) swap = top, top = bottom, bottom = swap;
 	if( bottom->sv < middle->sv ) swap = middle, middle = bottom, bottom = swap;
 
-	const int first = ( top->sv + 15 ) >> 4, turn = ( middle->sv + 15 ) >> 4, end = ( bottom->sv + 15 ) >> 4;
+	const int first = ( top->sv + 15 ) >> 4, turn = ( middle->sv + 15 ) >> 4;
 	const int left = ( Q_min( a->su, Q_min( b->su, c->su )) + 15 ) >> 4;
 	const int right = ( Q_max( a->su, Q_max( b->su, c->su )) + 15 ) >> 4;
 
-	if( first >= end || left >= right )
-		return; // between the pixel centres
-
-	const float scale = 16.0f / area;
+	const float scale = 16.0f / ( abx * acy - acx * aby );
 	const float edge[4] = { abx * scale, aby * scale, acx * scale, acy * scale };
 	gradient_t  s, t, light, zi;
 
@@ -2433,33 +2851,38 @@ void R_DrawTriangle( void )
 	R_SetupGradient( &light, a->l, b->l, c->l, edge );
 	R_SetupGradient( &zi, a->zi, b->zi, c->zi, edge );
 
-	const int sstep = s.stepx, tstep = t.stepx;
+	const int sstep = s.stepx, tstep = t.stepx, lstep = light.stepx, zistep = zi.stepx;
 
-	r_lstepx = light.stepx;
-	r_zistepx = zi.stepx;
-	a_sstepxfrac = sstep & 0xFFFF;
-	a_tstepxfrac = tstep & 0xFFFF;
-	a_ststepxwhole = r_affinetridesc.skinwidth * ( tstep >> 16 ) + ( sstep >> 16 );
-	skinend = (pixel_t *)r_affinetridesc.pskin + r_affinetridesc.skinwidth * r_affinetridesc.skinheight;
+	if( span )
+	{
+		r_lstepx = lstep;
+		r_zistepx = zistep;
+		a_sstepxfrac = sstep & 0xFFFF;
+		a_tstepxfrac = tstep & 0xFFFF;
+		a_ststepxwhole = skin->width * ( tstep >> 16 ) + ( sstep >> 16 );
+		skinend = (pixel_t *)skin->pixels + skin->width * skin->height;
+	}
+
+	from = Q_max( from, first );
+	to = Q_min( to, ( bottom->sv + 15 ) >> 4 );
 
 	// Edges in 16.16, always from their upper end: triangles that share one agree on every pixel.
 	const float slope = (float)( bottom->su - top->su ) / ( bottom->sv - top->sv );
-	int         longx = ( top->su + slope * (( first << 4 ) - top->sv )) * 4096.0f;
 	const int   longstep = slope * 65536.0f;
 	const int   side = ( middle->su - top->su ) * ( bottom->sv - top->sv ) - ( bottom->su - top->su ) * ( middle->sv - top->sv );
+	int         longx = (int)(( top->su + slope * (( first << 4 ) - top->sv )) * 4096.0f ) + longstep * ( from - first );
 	int         shortx = 0, shortstep = 0;
 
-	spanpackage_t *span = a_spans = spans;
-
-	for( int y = first; y < end; y++ )
+	for( int y = from; y < to; y++ )
 	{
-		if( y == first || y == turn )
+		if( y == from || y == turn )
 		{
-			const finalvert_t *from = y < turn ? top : middle, *to = y < turn ? middle : bottom;
-			const float       lean = (float)( to->su - from->su ) / ( to->sv - from->sv );
+			const corner_t *upper = y < turn ? top : middle, *lower = y < turn ? middle : bottom;
+			const float    lean = (float)( lower->su - upper->su ) / ( lower->sv - upper->sv );
+			const int      start = y < turn ? first : turn;
 
-			shortx = ( from->su + lean * (( y << 4 ) - from->sv )) * 4096.0f;
 			shortstep = lean * 65536.0f;
+			shortx = (int)(( upper->su + lean * (( start << 4 ) - upper->sv )) * 4096.0f ) + shortstep * ( y - start );
 		}
 
 		const int x0 = Q_max( left, (( side > 0 ? longx : shortx ) + 0xFFFF ) >> 16 );
@@ -2472,30 +2895,156 @@ void R_DrawTriangle( void )
 
 		const float dx = x0 - a->su * ( 1.0f / 16.0f ), dy = y - a->sv * ( 1.0f / 16.0f );
 		const int   sat = R_GradientAt( &s, dx, dy ), tat = R_GradientAt( &t, dx, dy );
+		const int   lat = R_GradientAt( &light, dx, dy ), ziat = R_GradientAt( &zi, dx, dy );
+		pixel_t     *dest = (pixel_t *)d_viewbuffer + y * r_screenwidth + x0;
+		short       *z = d_pzbuffer + y * d_zwidth + x0;
 
-		span->pdest = (pixel_t *)d_viewbuffer + y * r_screenwidth + x0;
-		span->pz = d_pzbuffer + y * d_zwidth + x0;
+		if( !span )
+		{
+			R_FillSpan( dest, z, x1 - x0, skin, sat, tat, lat, ziat, sstep, tstep, lstep, zistep );
+			continue;
+		}
+		span->pdest = dest;
+		span->pz = z;
 		span->count = x0 - x1;
-		span->ptex = (pixel_t *)r_affinetridesc.pskin + ( sat >> 16 ) + ( tat >> 16 ) * r_affinetridesc.skinwidth;
+		span->ptex = (pixel_t *)skin->pixels + ( sat >> 16 ) + ( tat >> 16 ) * skin->width;
 		span->sfrac = sat & 0xFFFF;
 		span->tfrac = tat & 0xFFFF;
-		span->light = R_GradientAt( &light, dx, dy );
-		span->zi = R_GradientAt( &zi, dx, dy );
+		span->light = lat;
+		span->zi = ziat;
 		span++;
 	}
+	return span;
+}
 
-	if( span == spans )
+static void R_DrawBands( void *context, int begin, int end )
+{
+	(void)context;
+	for( int band = begin; band < end; band++ )
+	{
+		const int from = band_rows[band], to = band_rows[band + 1];
+
+		for( int i = 0; i < triangle_count; i++ )
+		{
+			const corner_t *corner = triangles[i].corner;
+
+			if( triangle_rows[i].first < to && triangle_rows[i].end > from )
+				R_WalkTriangle( corner, corner + 1, corner + 2, &triangle_skins[triangles[i].skin], from, to, NULL );
+		}
+	}
+}
+
+// Before anything else reads or writes the picture, its depth or a texture.
+void R_FinishTriangles( void )
+{
+	if( !triangle_count )
 		return;
-	span->count = -999999; // mark end of the spanpackages
 
-	// The span functions can follow a right edge; these spans have their full width in count.
-	d_aspancount = d_countextrastep = ubasestep = erroradjustup = erroradjustdown = 0;
-	errorterm = -1;
-	( *d_pdrawspans )( spans );
+	int bands = 1;
+
+	band_rows[0] = 0;
+	if( triangle_work >= 1500 ) // less is done before the other core has woken up
+	{
+		int work = 0;
+
+		for( int row = 0; row < MAXHEIGHT / 8 && bands < BANDS; row++ )
+		{
+			work += row_work[row];
+			if( work >= triangle_work * bands / BANDS )
+				band_rows[bands++] = ( row + 1 ) * 8;
+		}
+	}
+	band_rows[bands] = MAXHEIGHT;
+	memset( row_work, 0, sizeof( row_work ));
+
+	if( bands > 1 )
+		xash_parallel_for( R_DrawBands, NULL, bands, 1 );
+	else
+		R_DrawBands( NULL, 0, 1 );
+	triangle_count = skin_count = triangle_work = 0;
+}
+
+static inline corner_t R_Corner( const finalvert_t *v )
+{
+	return (corner_t){ v->su, v->sv, v->s, v->t, v->l, v->zi };
+}
+
+/*
+================
+R_DrawTriangle
+================
+*/
+void R_DrawTriangle( void )
+{
+	xash_picture_needed();
+
+	const finalvert_t *a = aliastriangleparms.a, *b = aliastriangleparms.b, *c = aliastriangleparms.c;
+	const int         area = ( b->su - a->su ) * ( c->sv - a->sv ) - ( c->su - a->su ) * ( b->sv - a->sv );
+
+	if( area <= 0 )
+		return;
+
+	const int first = ( Q_min( a->sv, Q_min( b->sv, c->sv )) + 15 ) >> 4;
+	const int end = ( Q_max( a->sv, Q_max( b->sv, c->sv )) + 15 ) >> 4;
+	const int left = ( Q_min( a->su, Q_min( b->su, c->su )) + 15 ) >> 4;
+	const int right = ( Q_max( a->su, Q_max( b->su, c->su )) + 15 ) >> 4;
+
+	if( first >= end || left >= right )
+		return; // between the pixel centres
+
+	const skin_t skin = { r_affinetridesc.pskin, r_affinetridesc.skinwidth, r_affinetridesc.skinheight };
+
+	if( d_pdrawspans != R_PolysetFillSpans8 ) // blended with what is there: in order, on this core
+	{
+		static spanpackage_t spans[DPS_MAXSPANS];
+		const corner_t       corner[3] = { R_Corner( a ), R_Corner( b ), R_Corner( c ) };
+
+		R_FinishTriangles();
+		spanpackage_t *span = R_WalkTriangle( corner, corner + 1, corner + 2, &skin, first, end, spans );
+
+		if( span == spans )
+			return;
+		span->count = -999999; // mark end of the spanpackages
+
+		// The span functions can follow a right edge; these spans have their full width in count.
+		d_aspancount = d_countextrastep = ubasestep = erroradjustup = erroradjustdown = 0;
+		errorterm = -1;
+		( *d_pdrawspans )( spans );
+		return;
+	}
+
+	const skin_t *last = &triangle_skins[skin_count - 1];
+
+	if( !skin_count || last->pixels != skin.pixels || last->width != skin.width || last->height != skin.height )
+	{
+		if( skin_count == MAX_SKINS )
+			R_FinishTriangles();
+		triangle_skins[skin_count++] = skin;
+	}
+
+	const int i = triangle_count++, work = area / 512 + 40; // the setup takes as long as 40 pixels
+
+	triangles[i].corner[0] = R_Corner( a );
+	triangles[i].corner[1] = R_Corner( b );
+	triangles[i].corner[2] = R_Corner( c );
+	triangles[i].skin = skin_count - 1;
+	triangle_rows[i].first = first;
+	triangle_rows[i].end = end;
+	row_work[( first + end ) >> 4] += work;
+	triangle_work += work;
+	if( triangle_count == MAX_TRIANGLES )
+		R_FinishTriangles();
 }
 
 """)
     poly.write_text(text, encoding="utf-8")
+    finish = "\textern void R_FinishTriangles( void );\n\tR_FinishTriangles();\n"
+    main = output / "r_main.c"
+    adapt(main, main, {
+        "\tR_SetUpWorldTransform();\n\tif( !FBitSet( RI.rvp.flags, RF_ONLY_CLIENTDRAW ))\n\t\tR_DrawViewModel();\n":
+            "\tR_SetUpWorldTransform();\n\tif( !FBitSet( RI.rvp.flags, RF_ONLY_CLIENTDRAW ))\n\t\tR_DrawViewModel();\n" + finish,
+        "void R_DrawBrushModel( cl_entity_t *pent )\n{\n": "void R_DrawBrushModel( cl_entity_t *pent )\n{\n" + finish,
+    })
 
 
 def move_hot_code_to_iram(source, output):

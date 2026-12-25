@@ -10,6 +10,10 @@ void xash_parallel_for(xash_range_fn fn, void *context, int count, int chunk);
 // dst[x] = major[src[x] >> 8] | minor[src[x] & 255] for each row; strides in pixels.
 void xash_convert_screen(uint16_t *dst, int dst_stride, const uint16_t *src, int src_stride,
                          int width, int height, const uint16_t *major, const uint16_t *minor);
+// The conversion of a game's frame goes on beside the next one. Before `src` is written again:
+extern int xash_converting;  // game task only
+void xash_finish_conversion(void);
+static inline void xash_picture_needed(void) { if (xash_converting) xash_finish_conversion(); }
 
 #ifdef LAKESHARK_XASH_DIAGNOSTICS
 #include <stddef.h>

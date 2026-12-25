@@ -57,6 +57,33 @@ index b0af818..833ad6e 100644
  if(HAVE_STRLCPY)
  	add_definitions(-DHAVE_STRLCPY)
  else()
+diff --git a/cl_dll/GameStudioModelRenderer.cpp b/cl_dll/GameStudioModelRenderer.cpp
+index 9b28a0e..4989c84 100644
+--- a/cl_dll/GameStudioModelRenderer.cpp
++++ b/cl_dll/GameStudioModelRenderer.cpp
+@@ -780,7 +780,7 @@ int CGameStudioModelRenderer::StudioDrawPlayer(int flags, entity_state_t *pplaye
+ 	if (isLocalPlayer)
+ 		RestorePlayerState(pplayer);
+ 
+-	if( m_pCvarShadows->value != 0.0f )
++	if( iret && m_pCvarShadows->value != 0.0f )
+ 	{
+ 		Vector chestpos;
+ 
+@@ -927,6 +927,13 @@ int CGameStudioModelRenderer::_StudioDrawPlayer(int flags, entity_state_t *pplay
+ 
+ 	if (flags & STUDIO_RENDER)
+ 	{
++		// players behind the viewer or behind a wall cost as much as visible ones
++		if (!IEngineStudio.StudioCheckBBox())
++		{
++			m_pPlayerInfo = NULL;
++			return 0;
++		}
++
+ 		(*m_pModelsDrawn)++;
+ 		(*m_pStudioModelCount)++;
+ 
 diff --git a/cl_dll/StudioModelRenderer.cpp b/cl_dll/StudioModelRenderer.cpp
 index 69fdf44..9a7b0c3 100644
 --- a/cl_dll/StudioModelRenderer.cpp

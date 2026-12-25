@@ -15,8 +15,8 @@
   200x120, 15 at 512x300, with display, sound and USB but no network ([numbers](../docs/lcd7b/TESTS.md#first-session-on-the-board)).
 - **It plays on a real server over Wi-Fi.** On the same day the board joined Valve's server on a PC in the same network,
   with a second player: 43 to 58 frames per second on `crossfire` and no lost packets in the minute measured.
-  On 25 December it joined Counter-Strike 1.6 the same way: `de_dust2` at 19 to 23 frames per second at 512x300 before
-  choosing a team, after 36 s of loading. Playing it has not been measured yet.
+  On 25 December it played Counter-Strike 1.6 the same way: `de_dust2` with four team mates near at 45 frames per second
+  at 256x150 and 31 at 400x240, after 14 s of loading ([numbers](../docs/lcd7b/TESTS.md#first-session-on-the-board)).
 
 How sure a statement is: **source** = read in the code, **simulated** = ran on a PC with the firmware's sources and the
 board's memory limits, **author** = published by someone else and not repeated, **estimate** = calculated.
@@ -145,7 +145,8 @@ with a message.
 
 ## 5. Speed
 
-No measurement exists for this board. The table scales the base author's 26.1 ms per frame (200x120, no display, sound
+**This is the estimate from before the first session on the board.** The measured numbers are in
+[TESTS.md](../docs/lcd7b/TESTS.md#first-session-on-the-board) and are better. The table scales the base author's 26.1 ms per frame (200x120, no display, sound
 or network, with the local game server), and assumes that half of it depends on the number of pixels.
 
 | Size | Estimate |
@@ -157,10 +158,10 @@ or network, with the local game server), and assumes that half of it depends on 
 | 512x300 | 10 |
 
 Display, sound, Wi-Fi and other players will lower this; joining a server instead of running one will raise it. So
-20-30 frames per second at 256x150 is plausible and unproven. The first session on the board should measure before
-anything else is optimised. Most promising then, in this order: depth buffer in internal RAM, hot loops in internal RAM
-(`LAKESHARK_XASH_RENDER_IRAM`), filling surfaces on both cores, scaling while the next frame is drawn. Vector
-instructions come last: at small sizes most of the time is not spent on pixels.
+20-30 frames per second at 256x150 seemed plausible. In the end the largest gains came from work done for nothing:
+models outside the picture, digits shrunk again in every frame, one core waiting for the other. Not tried so far: depth
+buffer in internal RAM and hot loops in internal RAM (`LAKESHARK_XASH_RENDER_IRAM`). Vector instructions come last: at
+small sizes most of the time is not spent on pixels.
 
 ## 6. Limits that cannot be removed
 

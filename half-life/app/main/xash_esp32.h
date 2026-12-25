@@ -46,6 +46,8 @@ bool xash_model_cache_drop(bool idle_only);        // one item, the least recent
 void xash_model_cache_keep_free(size_t bytes);     // room for allocations outside the engine
 void xash_model_cache_stats(unsigned *items, unsigned *loads);
 
+bool xash_statlog_on(void);  // p4_statlog, input_lcd7b.c
+
 #ifdef LAKESHARK_XASH_DIAGNOSTICS
 void lakeshark_native_benchmark(void);
 #endif

@@ -106,7 +106,7 @@ opened by name work there in both games; on the board the page has not been open
 **25 December 2026, Counter-Strike 1.6:** copied from Steam with the card tool (1,149 files, 251 MB, 49 s). The board joined
 `de_dust2` on Valve's server (HLDS 10211, `sv_lan 1`) on the PC and shows the team menu; the picture read back over the
 serial console looks right. Alone on the server, before choosing a team: 19 to 23 FPS at 512x300, ping 45 to 87 ms, no
-loss, 9.1 MB PSRAM free. **Loading took 36 s**, against 7 to 11 s for Half-Life maps, and the reason is not known yet.
+loss, 9.1 MB PSRAM free. **Loading took 36 s**, against 7 to 11 s for Half-Life maps (solved since, see below).
 
 **25 December 2026, playing Counter-Strike:** the first real game on the board showed what the simulator had not been
 asked about. All of this is fixed, flashed and checked in the simulator at 256x150, 400x240 and 512x300:
@@ -132,13 +132,54 @@ Frame rates on the board, on Valve's server on the PC, during play and therefore
 | `de_dust2` | 400x240 | 17 to 29 |
 | `de_airstrip` | 400x240 | 10 to 11 (2.5 before) |
 
+**25 December 2026, evening, speed and loading:** everything below was measured on the board with Valve's server on the PC.
+
+| | Before | Now |
+|---|---|---|
+| Joining `de_dust2` after a start | 35.9 s | 13.6 to 14.3 s |
+| Joining it a second time | | 7.5 s |
+| Reading the card for the first join, start included | 28.6 s, 101,009 reads | 7.2 s, 12,269 reads |
+| `de_dust2`, team menu, 400x240 | 37.5 ms (26.6 FPS) | 23.8 ms (42 FPS) |
+| the same, 256x150 | 22.5 ms (44.5 FPS) | 17.9 ms (56 FPS) |
+| `de_dust2`, in play, pistol in hand, four team mates near, 400x240 | not measured | 32.3 ms (31 FPS) |
+| the same, 256x150 | not measured | 22.1 ms (45 FPS) |
+| `de_airstrip`, team menu, 12 plants in view, 400x240 | 10 to 11 FPS in play | 53 ms (19 FPS) |
+| the same, 256x150 | not measured | 41.6 ms (24 FPS) |
+
+In play the last change alone, the view test for models, took 256x150 from 27.2 to 22.1 ms and 400x240 from 37.9 to
+32.3 ms.
+
+What it was:
+
+- **Loading.** FAT has no index, so opening a file reads its folder from the start. One start with one join looks at only
+  246 different folder sectors, but 159,000 times. The sector cache was off while a map loaded, and folders pushed each
+  other out of it. It is on all the time now (128 KB) and drops the sector used longest ago. The server also asks for a
+  checksum and the bounds of every player model; each file was read again in 1 KB steps for the first and opened once per
+  animation (about 110 times) for the second. Now it is read once. The answers are the same as before: 52 files compared.
+- **Models nobody sees.** The software renderer has no view test for models (`R_CullModel` is defined as 0), and the
+  Counter-Strike client does not ask for one when it draws players. 50 to 85 % of all models in the visible set were
+  animated and lit for nothing.
+- **The second core** now fills the triangles of models and the sky together with the first, draws the radar, and converts
+  the finished picture for the display while the next one is drawn.
+- **A stop of 45 ms every 5 seconds** came from the firmware's own timing lines on the serial console, with or without a
+  PC connected. They are only written while `p4_statlog` is on. 250 frames in a row on `de_airstrip` (13 s) had none
+  longer than 57 ms, at a mean of 53 ms.
+- **The HUD** keeps its shrunken digits instead of shrinking them again in every frame. Its colours were too dark and too
+  red, because the sum was made with 8 bits per pixel; now it has all 16.
+
+Half-Life uses the same renderer. `c1a0` with a practice bot that walks about, so only roughly comparable with the table
+below: 22.0 ms at 256x150, 37.4 ms at 400x240, 44.6 ms at 512x300.
+
+Checked in the simulator with a build that also does everything the old way and compares: 0 different pixels in
+9.7 million triangles; 0 visible pixels lost in about 460,000 view tests in eight maps, with rifles in hand. The
+memory-checked build ran three Counter-Strike clients and five Half-Life maps without an error. The three maps with the
+least memory to spare (`cs_havana`, `de_chateau`, `as_oilrig`) still fit.
+
 **Open, in this order:**
 
-1. Frame rate. Core 1 is idle 72 to 88 % of the time. Core 0 on `de_dust2` at 400x240, 10 s of samples: model spans
-   14 %, world spans 13 %, HUD pictures (`R_DrawStretchPic`) 13 %, colour conversion 7 %, triangle setup 7 %. Nearly half
-   of the HUD part is `R_MergePixels`, which shrinks the same digits again in every frame; keep the shrunken pictures.
-2. Loading a Counter-Strike map takes 28 to 34 s, most of it in one stop between "Client entities" and "Setting up
-   renderer". Send `p4_pcprofile 1` before `connect`: the console does not run during the stop.
+1. A stop of up to 0.36 s when players appear for the first time and their models are read from the card.
+2. Models in view: `de_airstrip` spends 25 ms per frame on 12 plants at 400x240; a visible player costs bones for four
+   blended poses.
 3. Not tried on the board: the player setup page since its fix, touch, saves, a hub, the LAN list, a lost connection, a
    series of map changes, a full server, the Steam broker.
 

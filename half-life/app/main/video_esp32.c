@@ -68,6 +68,15 @@ static void benchmark_frame(int64_t now)
         snprintf(last_active_map, sizeof(last_active_map), "%s", clgame.mapname);
         ESP_LOGI("xash_bench", "active map=%s us=%" PRIi64 " width=%d height=%d",
                  last_active_map, now, GAME_WIDTH, GAME_HEIGHT);
+#ifdef LAKESHARK_XASH_LCD7B
+        static waveshare_p4_sd_counts_t before;
+        const waveshare_p4_sd_counts_t card = waveshare_p4_sd_counts();
+        ESP_LOGI("xash_bench", "card since the last map: %u reads, %u KB, %u ms, of these %u of one sector, %u ms; %u more from the cache",
+                 card.reads - before.reads, (card.sectors - before.sectors) / 2, (unsigned)((card.read_us - before.read_us) / 1000),
+                 card.single - before.single, (unsigned)((card.single_us - before.single_us) / 1000),
+                 card.cached - before.cached);
+        before = card;
+#endif
     }
     if (!benchmark.target) return;
     size_t free_psram = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
@@ -274,6 +283,7 @@ void xash_parallel_for(xash_range_fn fn, void *context, int count, int chunk)
 #ifdef LAKESHARK_XASH_TDISPLAY
     td_finish_poll();
 #endif
+    xash_picture_needed();  // one job at a time
     if (!par_worker && !par_unavailable) {
         par_done = xSemaphoreCreateBinary();
         if (!par_done ||
@@ -376,7 +386,31 @@ void xash_convert_screen(uint16_t *dst, int dst_stride, const uint16_t *src, int
     convert_job.dst_stride = dst_stride;
     convert_job.src_stride = src_stride;
     convert_job.width = width;
+#ifdef LAKESHARK_XASH_LCD7B
+    if (cls.state == ca_active && active_frame_logged && par_worker) {
+        par_job.fn = convert_rows;
+        par_job.context = NULL;
+        par_job.count = height;
+        par_job.chunk = 8;
+        atomic_store(&par_job.next, 0);
+        xash_converting = 1;
+        xTaskNotifyGive(par_worker);
+        return;  // and SW_UnlockBuffer leaves the frame to xash_finish_conversion
+    }
+#endif
     xash_parallel_for(convert_rows, NULL, height, 8);
+}
+
+int xash_converting;
+static void show_frame(void);
+
+void xash_finish_conversion(void)
+{
+    if (!xash_converting) return;
+    xash_converting = 0;
+    par_chunks();
+    xSemaphoreTake(par_done, portMAX_DELAY);
+    show_frame();
 }
 
 // sound_esp32.c overrides this when audio is built in; -1 means no mixer.
@@ -461,6 +495,7 @@ void xash_ref_R_ReleaseScreen(void);  // compile_ref_soft.py
 
 static rserr_t set_mode(int index)
 {
+    xash_picture_needed();
     const int width = modes[index].width, height = modes[index].height;
     const int old_width = GAME_WIDTH, old_height = GAME_HEIGHT;
     const bool resized = width != old_width || height != old_height;
@@ -554,11 +589,17 @@ qboolean SW_CreateBuffer(int width, int height, uint *stride, uint *bpp, uint *r
 
 void *SW_LockBuffer(void)
 {
+    xash_picture_needed();
     pixels = game_display_buffer();
     return pixels;
 }
 
 void SW_UnlockBuffer(void)
+{
+    if (!xash_converting) show_frame();
+}
+
+static void show_frame(void)
 {
     xash_draw_controls(pixels);
     esp_err_t presented;
@@ -626,46 +667,54 @@ void SW_UnlockBuffer(void)
         if (!frame_epoch) frame_epoch = now;
         ++presented_frames;
         if (now - frame_epoch >= 5000000) {
-            ESP_LOGI("xash_video",
-                     "%s %.1f fps, %zu bytes PSRAM, ms/frame server=%u view=%u world=%u entities=%u blit=%u audio=%u mix=%u display=%u server_read=%u server_sim=%u server_send=%u min_dma_sram=%zu mix_peak=%d",
-                     clgame.mapname,
-                     1000000.0 * presented_frames / (now - frame_epoch),
-                     heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
-                     (unsigned)(phase_time[PROFILE_SERVER] / presented_frames / 1000),
-                     (unsigned)(phase_time[PROFILE_VIEW] / presented_frames / 1000),
-                     (unsigned)(phase_time[PROFILE_WORLD] / presented_frames / 1000),
-                     (unsigned)(phase_time[PROFILE_ENTITIES] / presented_frames / 1000),
-                     (unsigned)(phase_time[PROFILE_BLIT] / presented_frames / 1000),
-                     (unsigned)(phase_time[PROFILE_AUDIO] / presented_frames / 1000),
-                     (unsigned)(phase_time[PROFILE_MIX] / presented_frames / 1000),
-                     (unsigned)(phase_time[PROFILE_DISPLAY] / presented_frames / 1000),
-                     (unsigned)(phase_time[PROFILE_SERVER_READ] / presented_frames / 1000),
-                     (unsigned)(phase_time[PROFILE_SERVER_SIMULATION] / presented_frames / 1000),
-                     (unsigned)(phase_time[PROFILE_SERVER_SEND] / presented_frames / 1000),
-                     heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA | MALLOC_CAP_8BIT),
-                     xash_audio_take_peak());
-            ESP_LOGI("xash_perf", "%s frame_ms p50=%u p95=%u frames=%u studio_us bones=%u light=%u draw=%u cache_hits=%u rebuilds=%u studio_client_us=%u",
-                     clgame.mapname, frame_time_percentile(50), frame_time_percentile(95), timed_frames,
-                     (unsigned)(phase_time[PROFILE_STUDIO_BONES] / presented_frames),
-                     (unsigned)(phase_time[PROFILE_STUDIO_LIGHT] / presented_frames),
-                     (unsigned)(phase_time[PROFILE_STUDIO_DRAW] / presented_frames),
-                     xash_surface_cache_hits, xash_surface_cache_rebuilds,
-                     (unsigned)(phase_time[PROFILE_STUDIO_CLIENT] / presented_frames));
             extern unsigned xash_studio_tested, xash_studio_hidden;
-            ESP_LOGI("xash_client", "%s music_us=%u main_stack_free_min=%u studio tested=%.1f hidden=%.1f",
-                     clgame.mapname, (unsigned)(phase_time[PROFILE_MUSIC] / presented_frames),
-                     (unsigned)uxTaskGetStackHighWaterMark(NULL),
-                     (double)xash_studio_tested / presented_frames, (double)xash_studio_hidden / presented_frames);
+#ifdef LAKESHARK_XASH_LCD7B
+            // At 115200 baud these lines hold the game for 45 ms.
+            const bool wanted = xash_statlog_on();
+#else
+            const bool wanted = true;
+#endif
+            if (wanted) {
+                ESP_LOGI("xash_video",
+                         "%s %.1f fps, %zu bytes PSRAM, ms/frame server=%u view=%u world=%u entities=%u blit=%u audio=%u mix=%u display=%u server_read=%u server_sim=%u server_send=%u min_dma_sram=%zu mix_peak=%d",
+                         clgame.mapname,
+                         1000000.0 * presented_frames / (now - frame_epoch),
+                         heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
+                         (unsigned)(phase_time[PROFILE_SERVER] / presented_frames / 1000),
+                         (unsigned)(phase_time[PROFILE_VIEW] / presented_frames / 1000),
+                         (unsigned)(phase_time[PROFILE_WORLD] / presented_frames / 1000),
+                         (unsigned)(phase_time[PROFILE_ENTITIES] / presented_frames / 1000),
+                         (unsigned)(phase_time[PROFILE_BLIT] / presented_frames / 1000),
+                         (unsigned)(phase_time[PROFILE_AUDIO] / presented_frames / 1000),
+                         (unsigned)(phase_time[PROFILE_MIX] / presented_frames / 1000),
+                         (unsigned)(phase_time[PROFILE_DISPLAY] / presented_frames / 1000),
+                         (unsigned)(phase_time[PROFILE_SERVER_READ] / presented_frames / 1000),
+                         (unsigned)(phase_time[PROFILE_SERVER_SIMULATION] / presented_frames / 1000),
+                         (unsigned)(phase_time[PROFILE_SERVER_SEND] / presented_frames / 1000),
+                         heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA | MALLOC_CAP_8BIT),
+                         xash_audio_take_peak());
+                ESP_LOGI("xash_perf", "%s frame_ms p50=%u p95=%u frames=%u studio_us bones=%u light=%u draw=%u cache_hits=%u rebuilds=%u studio_client_us=%u",
+                         clgame.mapname, frame_time_percentile(50), frame_time_percentile(95), timed_frames,
+                         (unsigned)(phase_time[PROFILE_STUDIO_BONES] / presented_frames),
+                         (unsigned)(phase_time[PROFILE_STUDIO_LIGHT] / presented_frames),
+                         (unsigned)(phase_time[PROFILE_STUDIO_DRAW] / presented_frames),
+                         xash_surface_cache_hits, xash_surface_cache_rebuilds,
+                         (unsigned)(phase_time[PROFILE_STUDIO_CLIENT] / presented_frames));
+                ESP_LOGI("xash_client", "%s music_us=%u main_stack_free_min=%u studio tested=%.1f hidden=%.1f",
+                         clgame.mapname, (unsigned)(phase_time[PROFILE_MUSIC] / presented_frames),
+                         (unsigned)uxTaskGetStackHighWaterMark(NULL),
+                         (double)xash_studio_tested / presented_frames, (double)xash_studio_hidden / presented_frames);
+                ESP_LOGI("xash_client", "%s ms/frame predict=%u receive=%u client_dll=%u per frame: commands=%.1f player_moves=%.1f traces skipped=%.0f brush=%.0f hitbox=%.0f",
+                         clgame.mapname,
+                         (unsigned)(phase_time[PROFILE_PREDICT] / presented_frames / 1000),
+                         (unsigned)(phase_time[PROFILE_RECEIVE] / presented_frames / 1000),
+                         (unsigned)(phase_time[PROFILE_CLIENT_DLL] / presented_frames / 1000),
+                         (double)xash_predicted_commands / presented_frames,
+                         (double)xash_client_player_moves / presented_frames,
+                         (double)xash_pm_skipped / presented_frames, (double)xash_pm_brush / presented_frames,
+                         (double)xash_pm_hitbox / presented_frames);
+            }
             xash_studio_tested = xash_studio_hidden = 0;
-            ESP_LOGI("xash_client", "%s ms/frame predict=%u receive=%u client_dll=%u per frame: commands=%.1f player_moves=%.1f traces skipped=%.0f brush=%.0f hitbox=%.0f",
-                     clgame.mapname,
-                     (unsigned)(phase_time[PROFILE_PREDICT] / presented_frames / 1000),
-                     (unsigned)(phase_time[PROFILE_RECEIVE] / presented_frames / 1000),
-                     (unsigned)(phase_time[PROFILE_CLIENT_DLL] / presented_frames / 1000),
-                     (double)xash_predicted_commands / presented_frames,
-                     (double)xash_client_player_moves / presented_frames,
-                     (double)xash_pm_skipped / presented_frames, (double)xash_pm_brush / presented_frames,
-                     (double)xash_pm_hitbox / presented_frames);
             xash_predicted_commands = xash_client_player_moves = 0;
             xash_pm_skipped = xash_pm_brush = xash_pm_hitbox = 0;
             reset_profile_window(now);

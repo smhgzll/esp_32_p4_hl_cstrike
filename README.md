@@ -42,8 +42,8 @@ Requires a supported LakeShark launcher and rollback bootloader. The Waveshare f
 A separate build for the ESP32-P4-WIFI6-Touch-LCD-7B adds Wi-Fi, a server browser, Xash3D and GoldSrc servers, a
 Counter-Strike 1.6 client, and USB keyboard and mouse.
 
-**Half-Life runs on the board at about 30 to 40 FPS in the default size; multiplayer and Counter-Strike have only been
-tested in a PC simulation with the board's memory limits.**
+**Half-Life and Counter-Strike 1.6 run on the board, also on servers in the local network: `de_dust2` at about 45 FPS in the
+default size and 31 FPS at 400x240.**
 
 **[Guide](docs/lcd7b/README.md)** · [Tests](docs/lcd7b/TESTS.md) · [Hardware](docs/lcd7b/HARDWARE.md) ·
 [Research report](research/REPORT.md)

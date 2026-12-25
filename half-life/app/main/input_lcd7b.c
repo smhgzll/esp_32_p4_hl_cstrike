@@ -34,6 +34,8 @@ static CVAR_DEFINE_AUTO(p4_keyboard, "us", FCVAR_ARCHIVE, "layout for typing tex
 static CVAR_DEFINE_AUTO(p4_stats, "0", FCVAR_ARCHIVE, "performance overlay: 0 off, 1 frame rate, 2 everything");
 static CVAR_DEFINE_AUTO(p4_statlog, "0", 0, "seconds between copies of the full overlay on the serial console, 0 off");
 
+bool xash_statlog_on(void) { return p4_statlog.value >= 1; }
+
 /* ---- Keyboard */
 
 enum { USAGE_CTRL = 0xe0, USAGE_SHIFT = 0xe1, USAGE_ALT = 0xe2, USAGE_WIN = 0xe3, USAGE_RIGHT_ALT = 0xe6 };
