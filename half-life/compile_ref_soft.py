@@ -1259,6 +1259,29 @@ def float_sincos(root, output):
           {SINCOS_DOUBLE: SINCOS_FLOAT, **FLOAT_SQRT})
 
 
+def forget_decals(source_dir, output):
+    """A map that is joined again stays in memory, and its surfaces kept pointing into the emptied pool.
+
+    New decals then ended up in the lists of two surfaces, a list could close to a ring, and drawing it never ended.
+    The shapes of the old decals were not freed either.
+    """
+    adapt(source_dir / "r_decals.c", output / "r_decals.c", {
+        "\tmemset( gDecalPool, 0, sizeof( gDecalPool ));":
+            """\tfor( int i = 0; i < MAX_RENDER_DECALS; i++ )
+\t{
+\t\tif( gDecalPool[i].polys )
+\t\t\tMem_Free( gDecalPool[i].polys );
+\t}
+\tmemset( gDecalPool, 0, sizeof( gDecalPool ));""",
+    })
+    adapt(output / "r_main.c", output / "r_main.c", {
+        "\tR_ClearDecals(); // clear all level decals":
+            """\tR_ClearDecals(); // clear all level decals
+\tfor( int i = 0; i < world->numsurfaces; i++ )
+\t\tworld->surfaces[i].pdecals = NULL; // in case the level hasn't been reloaded""",
+    })
+
+
 def fast_skybox(output):
     # The skybox is sampled per pixel. Face selection used fabs() on floats,
     # which promotes to soft-float double on the P4 three times per pixel, and
@@ -3474,6 +3497,7 @@ def main():
         occlude_brush_models(output)
         studio_light_table(output)
         parallel_studio_vertices(output)
+        forget_decals(root / "ref/soft", output)
         fast_skybox(output)
         wide_span_steps(root / "ref/soft", output)
         centred_dither(output)
@@ -3504,7 +3528,7 @@ def main():
                 if source.name in {
                     "r_main.c", "r_glblit.c", "r_image.c", "r_edge.c", "r_polyse.c",
                     "r_bsp.c", "r_context.c", "r_triapi.c", "r_studio.c", "r_surf.c", "r_rast.c",
-                    "r_scan.c", "r_draw.c", "r_aclip.c", "r_trialias.c",
+                    "r_scan.c", "r_draw.c", "r_aclip.c", "r_trialias.c", "r_decals.c",
                 }:
                     source = output / source.name
             elif args.compact and source.name == "ref_image.c":

@@ -886,7 +886,8 @@ static void pc_tick(void)
 {
     if (!pc_sampling || !pc_samples || pc_count >= PC_SAMPLES) return;
     ++core1_ticks;
-    if (pxCurrentTCBs[1] == core1_idle_task) ++core1_idle_ticks;
+    const bool alone = pxCurrentTCBs[1] == core1_idle_task;
+    if (alone) ++core1_idle_ticks;
     const uint32_t *frame = *(uint32_t *const *)pxCurrentTCBs[0];
     if (!frame) return;
     uint32_t pc = frame[0];
@@ -896,7 +897,8 @@ static void pc_tick(void)
     // A tick held off by a critical section lands at its exit; name the
     // caller that took the lock instead.
     else if (pc - (uint32_t)&vPortExitCriticalMultiCore < 0x100) pc = frame[1] | 1;
-    pc_samples[pc_count++] = pc;
+    // The top bit, which code addresses never set: core 1 had nothing to do at that moment.
+    pc_samples[pc_count++] = pc | (alone ? 0x80000000u : 0);
 }
 
 static int pc_compare(const void *a, const void *b)
