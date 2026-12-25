@@ -491,10 +491,129 @@ vidmode_t *R_GetVideoMode(int mode)
     return mode >= 0 && mode < (int)ARRAYSIZE(modes) ? &modes[mode] : NULL;
 }
 
-void xash_ref_R_ReleaseScreen(void);  // compile_ref_soft.py
+// compile_ref_soft.py
+void xash_ref_R_ReleaseScreen(void);
+void xash_ref_R_LargePicture(uint16_t *pixels, int width, int height);
+void xash_ref_R_GamePicture(void);
+void xash_ref_R_CopyPicturePart(uint16_t *to, int to_width, int to_height, const uint16_t *from, int from_width,
+                                int from_height, int x, int y, int width, int height);
+uint16_t *xash_ref_R_PictureBuffer(void);
+void xash_ref_R_ContinueLargePicture(uint16_t *pixels, int width, int height);
+
+/* ---- The menu's picture
+
+   The letters of the menu can't be smaller than about 10 pixels, but its layout shrinks with the picture: below 512 x 300
+   the lines run into each other. So the menu is drawn at 512 x 300 on top of the game's picture, enlarged, and the
+   display changes to that size while the menu is open. The game goes on in its own size. */
+enum { MENU_WIDTH = 512, MENU_HEIGHT = 300 };
+static struct {
+    uint16_t *pixels;                // NULL: the menu uses the game's picture
+    bool drawing;                    // the renderer draws on it now
+    int game_width, game_height;     // meanwhile
+    int64_t retry;                   // after a lack of memory
+} menu_picture;
+
+void xash_menu_picture_end(void)
+{
+    if (!menu_picture.drawing) return;
+    menu_picture.drawing = false;
+    xash_ref_R_GamePicture();
+    refState.width = menu_picture.game_width;
+    refState.height = menu_picture.game_height;
+}
+
+static void display_size(int width, int height)
+{
+    const float x = (float)width / GAME_WIDTH, y = (float)height / GAME_HEIGHT;
+    if (game_display_set_size(width, height) == ESP_OK) lcd7b_cursor_resized(x, y);
+}
+
+/* Also before a map is loaded, which needs the memory. */
+void xash_menu_picture_close(void)
+{
+    xash_menu_picture_end();
+    if (!menu_picture.pixels) return;
+    xash_picture_needed();
+    display_size(refState.width, refState.height);
+    if (GAME_WIDTH != refState.width) return;  // no memory for the smaller frames: go on as before
+    heap_caps_free(menu_picture.pixels);
+    menu_picture.pixels = NULL;
+}
+
+/* Between R_BeginFrame, which allocates the game's picture, and the first drawing. */
+void xash_menu_picture_update(void)
+{
+    const bool wanted = refState.height < MENU_HEIGHT && cls.key_dest == key_menu && UI_IsVisible() &&
+                        (cls.state == ca_disconnected || cls.state == ca_active);
+    if (!wanted) {
+        xash_menu_picture_close();
+        return;
+    }
+    if (menu_picture.pixels || esp_timer_get_time() < menu_picture.retry) return;
+    const size_t bytes = MENU_WIDTH * MENU_HEIGHT * sizeof(uint16_t);
+    xash_picture_needed();
+    xash_make_room(3 * bytes + 256 * 1024);  // with the display's two frames
+    menu_picture.pixels = heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM);
+    if (menu_picture.pixels) display_size(MENU_WIDTH, MENU_HEIGHT);
+    if (menu_picture.pixels && GAME_WIDTH == MENU_WIDTH) return;
+    ESP_LOGW("xash_video", "No memory for the menu's own picture");
+    heap_caps_free(menu_picture.pixels);
+    menu_picture.pixels = NULL;
+    menu_picture.retry = esp_timer_get_time() + 3000000;
+}
+
+/* Before the menu is drawn, and at the latest before the end of the frame. */
+void xash_menu_picture_begin(void)
+{
+    if (menu_picture.pixels && !menu_picture.drawing) {
+        menu_picture.game_width = refState.width;
+        menu_picture.game_height = refState.height;
+        xash_ref_R_LargePicture(menu_picture.pixels, MENU_WIDTH, MENU_HEIGHT);
+        refState.width = MENU_WIDTH;
+        refState.height = MENU_HEIGHT;
+        menu_picture.drawing = true;
+    }
+    if (!gameui.hInstance || !gameui.globals || !UI_IsVisible() ||
+        (gameui.globals->scrWidth == refState.width && gameui.globals->scrHeight == refState.height)) return;
+    gameui.globals->scrWidth = refState.width;
+    gameui.globals->scrHeight = refState.height;
+    memset(&gameui.ds, 0, sizeof(gameui.ds));
+    gameui.dllFuncs.pfnVidInit();
+}
+
+/* The player in the menu is a 3D view. It is drawn on the game's picture, which has a depth buffer, and copied. */
+qboolean xash_menu_scene_begin(int viewport[4])
+{
+    if (!menu_picture.drawing) return false;
+    xash_menu_picture_end();
+    const int left = viewport[0] * refState.width / MENU_WIDTH, top = viewport[1] * refState.height / MENU_HEIGHT;
+    const int right = bound(left + 1, (viewport[0] + viewport[2]) * refState.width / MENU_WIDTH, refState.width);
+    const int bottom = bound(top + 1, (viewport[1] + viewport[3]) * refState.height / MENU_HEIGHT, refState.height);
+    viewport[0] = left;
+    viewport[1] = top;
+    viewport[2] = right - left;
+    viewport[3] = bottom - top;
+    xash_ref_R_CopyPicturePart(xash_ref_R_PictureBuffer(), refState.width, refState.height, menu_picture.pixels, MENU_WIDTH,
+                               MENU_HEIGHT, left, top, right - left, bottom - top);
+    return true;
+}
+
+void xash_menu_scene_end(const int viewport[4])
+{
+    const int x = bound(0, viewport[0], MENU_WIDTH), y = bound(0, viewport[1], MENU_HEIGHT);
+    const int width = bound(0, viewport[2], MENU_WIDTH - x), height = bound(0, viewport[3], MENU_HEIGHT - y);
+    // Not R_LargePicture, that would cover what the menu has drawn already.
+    xash_ref_R_CopyPicturePart(menu_picture.pixels, MENU_WIDTH, MENU_HEIGHT, xash_ref_R_PictureBuffer(), refState.width,
+                               refState.height, x, y, width, height);
+    xash_ref_R_ContinueLargePicture(menu_picture.pixels, MENU_WIDTH, MENU_HEIGHT);
+    refState.width = MENU_WIDTH;
+    refState.height = MENU_HEIGHT;
+    menu_picture.drawing = true;
+}
 
 static rserr_t set_mode(int index)
 {
+    xash_menu_picture_close();
     xash_picture_needed();
     const int width = modes[index].width, height = modes[index].height;
     const int old_width = GAME_WIDTH, old_height = GAME_HEIGHT;
@@ -530,6 +649,7 @@ static rserr_t set_mode(int index)
 
 qboolean VID_SetMode(void)
 {
+    xash_menu_picture_close();
     // `width` and `height` come from video.cfg at the start, or from the console.
     int index = find_mode(window_width.value, window_height.value);
     if (index < 0) index = find_mode(GAME_WIDTH, GAME_HEIGHT);

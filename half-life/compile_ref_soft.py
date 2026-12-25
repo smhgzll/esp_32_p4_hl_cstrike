@@ -635,6 +635,108 @@ void R_CheckScreenSize( void )
 static qboolean R_AllocScreen( void )
 {""",
     })
+    adapt(blit, blit, {
+        "void R_CheckScreenSize( void )\n{": """// The menu is drawn on a larger picture than the game (video_esp32.c). It starts as the game's picture, enlarged.
+static struct
+{
+	pixel_t *buffer;	// the game's, NULL: not in use
+	int width, height, rowbytes;
+	uint stride;
+} game_picture;
+
+typedef struct
+{
+	pixel_t *to;
+	const pixel_t *from;
+	int to_stride, from_stride, to_height, from_height, x, y, width;
+	uint step;
+} scaled_picture_t;
+
+static void R_ScaleRows( void *context, int first, int end )
+{
+	const scaled_picture_t *p = context;
+	int last = -1;
+
+	for( int v = first; v < end; v++ )
+	{
+		const int row = ( p->y + v ) * p->from_height / p->to_height;
+		pixel_t *to = p->to + ( p->y + v ) * p->to_stride + p->x;
+
+		if( row == last )
+		{
+			memcpy( to, to - p->to_stride, p->width * sizeof( *to ));
+			continue;
+		}
+		last = row;
+
+		const pixel_t *from = p->from + row * p->from_stride;
+		uint at = p->x * p->step;
+		for( int u = 0; u < p->width; u++, at += p->step )
+			to[u] = from[at >> 16];
+	}
+}
+
+// The part of the target at x, y with this size.
+static void R_ScalePicture( const vrect_t *part, pixel_t *to, int to_width, int to_height, int to_stride,
+	const pixel_t *from, int from_width, int from_height, int from_stride )
+{
+	scaled_picture_t p = { to, from, to_stride, from_stride, to_height, from_height, part->x, part->y, part->width,
+		( from_width << 16 ) / to_width };
+
+	xash_parallel_for( R_ScaleRows, &p, part->height, 16 );
+}
+
+void R_ContinueLargePicture( unsigned short *pixels, int width, int height );
+
+void R_LargePicture( unsigned short *pixels, int width, int height )
+{
+	const vrect_t all = { .width = width, .height = height };
+
+	R_ScalePicture( &all, pixels, width, height, width, vid.buffer, vid.width, vid.height, vid.rowbytes );
+	R_ContinueLargePicture( pixels, width, height );
+}
+
+void R_ContinueLargePicture( unsigned short *pixels, int width, int height )
+{
+	game_picture.buffer = vid.buffer;
+	game_picture.width = vid.width;
+	game_picture.height = vid.height;
+	game_picture.rowbytes = vid.rowbytes;
+	game_picture.stride = swblit.stride;
+	vid.buffer = pixels;
+	vid.width = vid.rowbytes = swblit.stride = width;
+	vid.height = height;
+}
+
+void R_GamePicture( void )
+{
+	if( !game_picture.buffer )
+		return;
+	vid.buffer = game_picture.buffer;
+	vid.width = game_picture.width;
+	vid.height = game_picture.height;
+	vid.rowbytes = game_picture.rowbytes;
+	swblit.stride = game_picture.stride;
+	game_picture.buffer = NULL;
+}
+
+// A 3D view in the menu: the depth buffer has the size of the game's picture. part: in pixels of the target.
+void R_CopyPicturePart( unsigned short *to, int to_width, int to_height, const unsigned short *from, int from_width,
+	int from_height, int x, int y, int width, int height )
+{
+	const vrect_t part = { .x = x, .y = y, .width = width, .height = height };
+
+	R_ScalePicture( &part, to, to_width, to_height, to_width, from, from_width, from_height, from_width );
+}
+
+unsigned short *R_PictureBuffer( void )
+{
+	return vid.buffer;
+}
+
+void R_CheckScreenSize( void )
+{""",
+    })
     main = output / "r_main.c"
     adapt(main, main, {
         "void GAME_EXPORT R_BeginFrame( qboolean clearScene )\n{": """void R_CheckScreenSize( void );
@@ -2639,7 +2741,63 @@ static void R_DrawStretchPicImplementation(""",
 	}
 }
 """,
-        "void Draw_Fill( int x, int y, int w, int h )\n{\n": "void Draw_Fill( int x, int y, int w, int h )\n{\n\txash_picture_needed();\n",
+        "void Draw_Fill( int x, int y, int w, int h )\n{\n": """typedef struct
+{
+	pixel_t *dest;
+	int w;
+	pixel_t src;
+	int alpha;
+	const pixel_t *blended; // by the upper half of the pixel below
+} fill_t;
+
+static void R_FillRows( void *context, int first, int end )
+{
+	const fill_t *p = context;
+
+	for( int v = first; v < end; v++ )
+	{
+		pixel_t *dest = p->dest + v * vid.rowbytes;
+
+		if( p->blended )
+			for( int u = 0; u < p->w; u++ )
+				dest[u] = p->blended[dest[u] >> 8];
+		else if( p->alpha < 7 )
+			for( int u = 0; u < p->w; u++ )
+				dest[u] = BLEND_ALPHA( p->alpha, p->src, dest[u] );
+		else
+			for( int u = 0; u < p->w; u++ )
+				dest[u] = p->src;
+	}
+}
+
+void Draw_Fill( int x, int y, int w, int h )
+{
+	xash_picture_needed();
+""",
+        "#pragma omp parallel for schedule(static)\n\tfor( int v = 0; v < height; v++ )\n\t{\n\t\tpixel_t *dest = vid.buffer + ( y + v ) * vid.rowbytes + x;\n\n\t\tfor( uint u = 0; u < w; u++ )\n\t\t{\n\t\t\tif( alpha == 0 )": """	if( vid.rendermode != kRenderTransAdd && alpha > 0 && w * height >= 4096 )
+	{
+		// large ones, such as the shade behind the menu, on both cores
+		pixel_t blended[256];
+		fill_t fill = { vid.buffer + y * vid.rowbytes + x, w, src, alpha, NULL };
+
+		if( alpha > 3 && alpha < 7 )
+		{
+			for( int i = 0; i < 256; i++ )
+				blended[i] = BLEND_ALPHA( alpha, src, i << 8 );
+			fill.blended = blended;
+		}
+		xash_parallel_for( R_FillRows, &fill, height, 8 );
+		return;
+	}
+
+#pragma omp parallel for schedule(static)
+	for( int v = 0; v < height; v++ )
+	{
+		pixel_t *dest = vid.buffer + ( y + v ) * vid.rowbytes + x;
+
+		for( uint u = 0; u < w; u++ )
+		{
+			if( alpha == 0 )""",
         anchor: """	xash_picture_needed();
 	if( texnum == tr.whiteTexture && !pic->alpha_pixels && pic->pixels[0] &&
 		vid.rendermode == kRenderTransTexture && x + vid.offset2d[0] == 0 &&

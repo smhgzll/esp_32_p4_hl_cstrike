@@ -194,12 +194,27 @@ the tightest map, there is room for 4 of them.
 This also uncovered a fault in the cache: the counter for "used longest ago" never left 0, so short memory could throw
 out any model, even the one in hand, which was then read again in every frame. Corrected.
 
+**The menu at small picture sizes** ran into itself: its letters have a smallest size, its layout shrinks with the
+picture. It is now drawn at 512x300 on top of the enlarged picture of the game, whatever size the game has, and the
+display goes back to the game's size when the menu closes. While a map loads the memory is given back. Also:
+
+- hints and names are light grey instead of dark blue, and no longer cut off;
+- no gyroscope, vibration and voice settings, the board and the firmware have none of them;
+- the pages for advanced controls, input devices, joystick and player are laid out for the wider letters.
+
+Seen in the simulator: 21 pages in both games, opened in play, with key, mouse and touch, a change of the picture size
+from inside, and loading a map from there; the memory-checked build found nothing. On the board, `de_airstrip`:
+
+| | Game | Menu open |
+|---|---|---|
+| 256x150 | 40.9 ms | 59.5 ms |
+| 400x240 | 52.3 ms | 69.5 ms |
+
 **Open, in this order:**
 
-1. Menus run into each other at small picture sizes (seen by the user).
-2. Models in view: `de_airstrip` spends 25 ms per frame on 12 plants at 400x240; a visible player costs bones for four
+1. Models in view: `de_airstrip` spends 25 ms per frame on 12 plants at 400x240; a visible player costs bones for four
    blended poses.
-3. Not tried on the board: the player setup page since its fix, touch, saves, a hub, the LAN list, a lost connection, a
+2. Not tried on the board: the player setup page since its fix, touch, saves, a hub, the LAN list, a lost connection, a
    series of map changes, a full server, the Steam broker.
 
 Needs the board, a card with your own game files, a keyboard and a mouse. Save the present firmware first (see the

@@ -534,6 +534,61 @@ index 4231e902..225fbeb9 100644
  
  		if( fabs( val1 - val2 ) > STYLE_LERPING_THRESHOLD )
  		{
+diff --git a/engine/client/cl_view.c b/engine/client/cl_view.c
+index bf8abd7f..19793642 100644
+--- a/engine/client/cl_view.c
++++ b/engine/client/cl_view.c
+@@ -326,6 +326,12 @@ V_PreRender
+ 
+ ==================
+ */
++#if LAKESHARK_XASH_LCD7B // the menu has a picture of its own, see video_esp32.c
++void xash_menu_picture_begin( void );
++void xash_menu_picture_end( void );
++void xash_menu_picture_update( void );
++#endif
++
+ qboolean V_PreRender( void )
+ {
+ 	// too early
+@@ -348,7 +354,13 @@ qboolean V_PreRender( void )
+ 
+ 	V_CheckGamma();
+ 
++#if LAKESHARK_XASH_LCD7B
++	xash_menu_picture_end(); // after an error in the middle of a frame
++#endif
+ 	ref.dllFuncs.R_BeginFrame( !cl.paused && ( cls.state == ca_active ));
++#if LAKESHARK_XASH_LCD7B
++	xash_menu_picture_update();
++#endif
+ 
+ 	GL_UpdateSwapInterval( );
+ 
+@@ -569,6 +581,9 @@ void V_PostRender( void )
+ 		CL_DrawHUD( CL_CHANGELEVEL );
+ 		ref.dllFuncs.R_ShowTextures();
+ 		R_ShowTree();
++#if LAKESHARK_XASH_LCD7B
++		xash_menu_picture_begin();
++#endif
+ 		UI_UpdateMenu( host.realtime );
+ 		Touch_Draw( true );
+ 		Con_DrawVersion();
+@@ -583,7 +598,13 @@ void V_PostRender( void )
+ 	SCR_MakeScreenShot();
+ 	ref.dllFuncs.R_AllowFog( true );
+ 	Platform_SetTimer( 0.0f );
++#if LAKESHARK_XASH_LCD7B
++	xash_menu_picture_begin(); // if not done yet: the display has its size
++	ref.dllFuncs.R_EndFrame();
++	xash_menu_picture_end();
++#else
+ 	ref.dllFuncs.R_EndFrame();
++#endif
+ 
+ 	V_CheckGammaEnd();
+ }
 diff --git a/engine/client/client.h b/engine/client/client.h
 index 1df2cf33..a26c41cf 100644
 --- a/engine/client/client.h
@@ -648,6 +703,39 @@ index b62dec37..80ef58ec 100644
  	return Mod_StudioExtradata( mod );
  }
  
+diff --git a/engine/client/dll_int/cl_gameui.c b/engine/client/dll_int/cl_gameui.c
+index 57b4dadf..0e3761c1 100644
+--- a/engine/client/dll_int/cl_gameui.c
++++ b/engine/client/dll_int/cl_gameui.c
+@@ -818,6 +818,11 @@ pfnRenderScene
+ for drawing playermodel previews
+ ====================
+ */
++#if LAKESHARK_XASH_LCD7B // the menu has a picture of its own, see video_esp32.c
++qboolean xash_menu_scene_begin( int viewport[4] );
++void xash_menu_scene_end( const int viewport[4] );
++#endif
++
+ static void GAME_EXPORT pfnRenderScene( const ref_viewpass_t *rvp )
+ {
+ 	ref_viewpass_t copy;
+@@ -831,10 +836,16 @@ static void GAME_EXPORT pfnRenderScene( const ref_viewpass_t *rvp )
+ 	// don't allow special modes from menu
+ 	copy.flags = 0;
+ 
++#if LAKESHARK_XASH_LCD7B
++	const qboolean copied = xash_menu_scene_begin( copy.viewport );
++#endif
+ 	ref.dllFuncs.R_Set2DMode( false );
+ 	GL_RenderFrame( &copy );
+ 	ref.dllFuncs.R_Set2DMode( true );
+ 	ref.dllFuncs.R_PopScene();
++#if LAKESHARK_XASH_LCD7B
++	if( copied ) xash_menu_scene_end( rvp->viewport );
++#endif
+ }
+ 
+ /*
 diff --git a/engine/client/dll_int/ref_common.c b/engine/client/dll_int/ref_common.c
 index 9cc5cf05..6ad24594 100644
 --- a/engine/client/dll_int/ref_common.c
@@ -734,6 +822,22 @@ index 82f733b2..c2755188 100644
  	string matchbuf;
  
  	// compare keys list with current keyword
+diff --git a/engine/client/input/in_touch.c b/engine/client/input/in_touch.c
+index 0d405d4e..aa53d193 100644
+--- a/engine/client/input/in_touch.c
++++ b/engine/client/input/in_touch.c
+@@ -2343,7 +2343,11 @@ int IN_TouchEvent( touchEventType type, int fingerID, float x, float y, float dx
+ 				return 0;
+ 			}
+ 		}
++#if LAKESHARK_XASH_LCD7B // the menu can be larger than the game's picture
++		UI_MouseMove( x * gameui.globals->scrWidth, y * gameui.globals->scrHeight );
++#else
+ 		UI_MouseMove( x * refState.width, y * refState.height );
++#endif
+ 
+ 		//MsgDev( D_NOTE, "touch %d %d\n", TO_SCRN_X(x), TO_SCRN_Y(y) );
+ 		if( type == event_down )
 diff --git a/engine/client/parse/cl_parse.c b/engine/client/parse/cl_parse.c
 index 930c19bd..d5a7a6e5 100644
 --- a/engine/client/parse/cl_parse.c

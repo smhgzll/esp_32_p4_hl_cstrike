@@ -82,6 +82,26 @@ if(NOT CMAKE_SCRIPT_MODE_FILE)
         menu_adapt("menus/VideoOptions.cpp" "\tAddItem( hudscale );\n"
             "\tAddItem( hudscale );\n\thudscale.Hide();\n\tvbo.Hide();\n\tdetailtex.Hide();\n\tswwater.SetCoord( 72, 460 );\n\toverbright.SetCoord( 72, 510 );\n\tfiltering.SetCoord( 72, 560 );\n")
         menu_adapt("menus/VideoOptions.cpp" "\thudscale.WriteCvar();\n" "")
+        # The menu's picture is 512 x 300 at least (video_esp32.c). Its letters are still wider than the pages expect.
+        menu_adapt("controls/CheckBox.cpp" "( uiStatic.buttons_draw_size.w + 40 )" "( uiStatic.buttons_draw_size.w + 105 )")
+        menu_adapt("controls/Slider.cpp" "eTextAlignment, textflags | ETF_FORCECOL );" "eTextAlignment, textflags | ETF_FORCECOL | ETF_NOSIZELIMIT );")
+        # With 3, 3 and 2 bits for the product of two colours, this grey became a dark blue.
+        menu_adapt("BaseMenu.cpp" "uiColorHelp        = 0xFFA0A0A0;" "uiColorHelp        = 0xFFE0E0E0;")
+        # The board has no gyroscope, and the firmware no voice chat.
+        menu_adapt("menus/Touch.cpp" "\t\tmenu_touch->AddButton( L( \"Gyroscope\" ), L( \"Built-in device gyroscope options\" ), PC_GYRO,\n\t\t\tUI_MobileGyro_Menu, QMF_NOTIFY, 'g' );\n" "")
+        menu_adapt("menus/Gamepad.cpp" "\tAddButton( L( \"Gyroscope\" ), nullptr, PC_GYRO, UI_GamePadGyro_Menu, QMF_NOTIFY, 'g' );\n" "")
+        menu_adapt("menus/PlayerSetup.cpp" "\tAddItem( voiceEnable );\n"
+            "\tAddItem( voiceEnable );\n\tvoiceEnable.Hide();\n\ttransmitVolume.Hide();\n\treceiveVolume.Hide();\n\tnoProprietaryCodecNotice.Hide();\n")
+        menu_adapt("menus/AdvancedControls.cpp" "Causes the screen to 'spring' back to looking straight ahead when you move forward"
+            "Look straight ahead again when you move forward")
+        menu_adapt("menus/AdvancedControls.cpp" "In combination with your mouse look modifier, causes left-right movements to strafe instead of turn"
+            "With mouse look, move left or right instead of turning")
+        menu_adapt("menus/Audio.cpp" "\tAddItem( vibration );\n" "\tAddItem( vibration );\n\tvibrationEnable.Hide();\n\tvibration.Hide();\n")
+        menu_adapt("menus/Gamepad.cpp" "axisBind_label.SetCoord( 360, 230 );" "axisBind_label.SetCoord( 360, 200 );")
+        menu_adapt("menus/PlayerSetup.cpp" "SetRect( 460, " "SetRect( 560, ")
+        menu_adapt("menus/PlayerSetup.cpp" "name.SetRect( 360, 270," "name.SetRect( 510, 270,")
+        menu_adapt("menus/PlayerSetup.cpp" "SetRect( 700, " "SetRect( 850, ")
+        menu_adapt("menus/PlayerSetup.cpp" "SetCoord( 700, " "SetCoord( 850, ")
         # A dialog that closes with Enter leaves its field without an event: the keyboard on the screen would stay,
         # and a page is not laid out again while text is typed (on phones the system keyboard resizes the window).
         menu_adapt("controls/BaseWindow.cpp" "\tEnableTransition( ANIM_CLOSING );"

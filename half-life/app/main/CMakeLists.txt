@@ -796,6 +796,10 @@ adapt("${model_source}" "${overlay}/model.c"
 	{
 		void waveshare_p4_sd_cache_allow( _Bool allowed );
 		waveshare_p4_sd_cache_allow( 0 );
+#if LAKESHARK_XASH_LCD7B
+		void xash_menu_picture_close( void );
+		xash_menu_picture_close();
+#endif
 	}]=])
 list(REMOVE_ITEM host_sources "${xash}/engine/common/model.c")
 list(APPEND host_sources "${overlay}/model.c")
