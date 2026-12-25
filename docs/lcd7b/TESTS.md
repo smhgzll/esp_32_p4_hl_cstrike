@@ -233,11 +233,32 @@ thousand parts of `de_airstrip` differs in a row of 10 to 60 pixels, where two o
 them wins there was a matter of chance before, too. Hidden models: 1,800 skipped, none visible. The memory-checked build
 found nothing.
 
+**Tried on the board without touching it**, over the serial console:
+
+| | Result |
+|---|---|
+| Three map changes in a row (`de_dust`, `cs_assault`, `cs_office`) | followed each time |
+| LAN list | lists the PC's server with map, players and ping |
+| Player setup page | opens, with name and spray |
+| Half-Life, `c1a0`: save, walk away, load | back at the saved place, to the unit; loading takes 3 s |
+| Server silent for 25 and for 45 s | the game waits and goes on |
+| Server silent for 72 s | "timed out" after a minute, one try every 3 s, back in the game about 15 s after the server |
+
+The last one failed at first: the board was connected again, but waited for the map for ever. Valve's server confirms the
+first message of a client that it still knows from before, and does not answer it; the board's goodbye had been lost
+with everything else. The board now notices that after 3 s, says goodbye on the new connection and joins again. It also
+tries for two minutes instead of 15 s to get back into a lost game. In the simulator, silences of 14, 20, 26 and 50 s with
+a time limit of 10 s: stuck in every try before, back in the game in every try now.
+
+The text of the game (team menu, HUD) is no longer drawn under the menu, the two ran into each other. The filters
+below the server list have room for their names. The team menu's view of `de_airstrip` at 400x240 now takes 45.2 ms, and
+61.1 ms with the menu open (69.5 before).
+
 **Open, in this order:**
 
 1. A visible player costs bones for four blended poses.
-2. Not tried on the board: the player setup page since its fix, touch, saves, a hub, the LAN list, a lost connection, a
-   series of map changes, a full server, the Steam broker.
+2. Not tried on the board: touch, a hub, switching the board off between saving and loading, a full server, the Steam
+   broker.
 
 Needs the board, a card with your own game files, a keyboard and a mouse. Save the present firmware first (see the
 [guide](README.md#build)). Do the steps in this order and stop at the first one that fails; keep the serial log.

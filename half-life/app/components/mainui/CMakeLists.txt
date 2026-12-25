@@ -120,18 +120,22 @@ if(NOT CMAKE_SCRIPT_MODE_FILE)
 \tgameList.SetColumnWidth( COLUMN_FAVORITE, small ? 0.0f : 32.0f, true );
 \tgameList.SetColumnWidth( COLUMN_PLAYERS, small ? 175.0f : 100.0f, true );
 \tgameList.SetColumnWidth( COLUMN_PING, small ? 150.0f : 120.0f, true );
-\t// a width of -10 takes no room in the row below
-\tfilterPing.SetSize( small ? -10 : 70, small ? 58 : 30 );
-\tfilterEmpty.SetSize( small ? 250 : 120, small ? 58 : 30 );
-\tfilterFull.SetSize( small ? -10 : 120, small ? 58 : 30 );
-\tfilterMap.SetSize( 200, small ? 58 : 30 );
-\tfilterProtocol.SetSize( small ? 280 : 130, small ? 58 : 30 );
-\tfilterPing.SetVisibility( !small );
+\t// The menu's usual picture is 512x300. A width of -10 takes no room in the row below.
+\tconst bool medium = !small && ScreenWidth < 640;
+\tconst int filterHeight = small ? 58 : medium ? 42 : 30;
+\tfilterPing.SetSize( small || medium ? -10 : 70, filterHeight );
+\tfilterEmpty.SetSize( small ? 250 : medium ? 165 : 120, filterHeight );
+\tfilterFull.SetSize( small ? -10 : medium ? 155 : 120, filterHeight );
+\tfilterMap.SetSize( 200, filterHeight );
+\tfilterProtocol.SetSize( small ? 280 : medium ? 170 : 130, filterHeight );
+\tfilterPing.SetVisibility( !small && !medium );
 \tfilterFull.SetVisibility( !small );
 
 \tif( m_bLanOnly )
 \t{
-\t\tgameList.SetRect( 360, 230, -20, small ? 435 : 465 );")
+\t\tgameList.SetRect( 360, 230, -20, small ? 435 : medium ? 452 : 465 );")
+        menu_adapt("menus/ServerBrowser.cpp" "filterEmpty.AddItem( L( \"any\" ), 0 );" "filterEmpty.AddItem( \"empty?\", 0 );")
+        menu_adapt("menus/ServerBrowser.cpp" "filterFull.AddItem( L( \"any\" ), 0 );" "filterFull.AddItem( \"full?\", 0 );")
         menu_adapt("menus/ServerBrowser.cpp" "snprintf( pingstr, sizeof( pingstr ), \"%.f ms\", ping * 1000 );"
             "snprintf( pingstr, sizeof( pingstr ), ScreenWidth < 400 ? \"%.f\" : \"%.f ms\", ping * 1000 );")
         menu_adapt("menus/ServerBrowser.cpp" "bound( 100, tableWidth - fixedWidth, 200 );" "bound( 100, tableWidth - fixedWidth, small ? 400 : 200 );")

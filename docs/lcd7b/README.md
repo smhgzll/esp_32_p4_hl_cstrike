@@ -144,7 +144,8 @@ are not supported and fall back to the slow way.
 To have a server on the PC found by *LAN game*, don't bind it to one address (`+ip`) and don't start HLDS with
 `-nomaster`: the first hides it from broadcasts on Linux, the second stops it from answering queries.
 
-If the connection is lost, the board tries to rejoin (`cl_autoretry`, 3 times by default).
+If the connection is lost, the board tries to rejoin for two minutes (`cl_autoretry`, 3 times in a row by default; 0
+switches it off).
 
 ### Steam login
 

@@ -102,10 +102,19 @@ index 7ad7ac36..e92d3b94 100644
  
  	MSG_Init( &msg, __func__, buffer, len );
 diff --git a/engine/client/cl_main.c b/engine/client/cl_main.c
-index aafe2567..7c097857 100644
+index aafe2567..ba13ef4f 100644
 --- a/engine/client/cl_main.c
 +++ b/engine/client/cl_main.c
-@@ -32,7 +32,11 @@ GNU General Public License for more details.
+@@ -27,12 +27,20 @@ GNU General Public License for more details.
+ 
+ #define CL_CONNECTION_TIMEOUT 15.0f
+ #define CL_CONNECTION_RETRIES 5
++#if LAKESHARK_XASH_LCD7B
++#define CL_REJOIN_RETRIES 40 // two minutes: a router that starts again takes that long
++static qboolean cl_rejoining; // the server went silent during a game
++#endif
+ #define CL_TEST_RETRIES       5
+ 
  CVAR_DEFINE_AUTO( showpause, "1", 0, "show pause logo when paused" );
  CVAR_DEFINE_AUTO( mp_decals, "300", FCVAR_ARCHIVE, "decals limit in multiplayer" );
  static CVAR_DEFINE_AUTO( dev_overview, "0", 0, "draw level in overview-mode" );
@@ -117,7 +126,7 @@ index aafe2567..7c097857 100644
  CVAR_DEFINE( cl_allow_download, "cl_allowdownload", "1", FCVAR_ARCHIVE, "allow to downloading resources from the server" );
  static CVAR_DEFINE( cl_allow_upload, "cl_allowupload", "1", FCVAR_ARCHIVE, "allow to uploading resources to the server" );
  CVAR_DEFINE_AUTO( cl_download_ingame, "1", FCVAR_ARCHIVE, "allow to downloading resources while client is active" );
-@@ -97,7 +101,13 @@ static CVAR_DEFINE_AUTO( topcolor, "0", FCVAR_USERINFO|FCVAR_ARCHIVE|FCVAR_FILTE
+@@ -97,7 +105,13 @@ static CVAR_DEFINE_AUTO( topcolor, "0", FCVAR_USERINFO|FCVAR_ARCHIVE|FCVAR_FILTE
  static CVAR_DEFINE_AUTO( bottomcolor, "0", FCVAR_USERINFO|FCVAR_ARCHIVE|FCVAR_FILTERABLE, "player bottom color" );
  CVAR_DEFINE_AUTO( rate, "25000", FCVAR_USERINFO|FCVAR_ARCHIVE|FCVAR_FILTERABLE, "player network rate" );
  
@@ -131,7 +140,7 @@ index aafe2567..7c097857 100644
  static CVAR_DEFINE_AUTO( cl_advertise_engine_in_name, "1", FCVAR_ARCHIVE|FCVAR_PRIVILEGED, "add [Xash3D] to the nickname when connecting to GoldSrc servers" );
  static CVAR_DEFINE_AUTO( cl_log_outofband, "0", FCVAR_ARCHIVE, "log out of band messages, can be useful for server admins and for engine debugging" );
  static CVAR_DEFINE_AUTO( cl_autorecord, "0", 0, "automatically start recording a demo after joining the server" );
-@@ -1188,7 +1198,9 @@ static void CL_WriteSteamTicket( sizebuf_t *send )
+@@ -1188,7 +1202,9 @@ static void CL_WriteSteamTicket( sizebuf_t *send )
  	char buf[768] = { 0 }; // setti and steamemu return 768
  	int i = sizeof( buf );
  
@@ -141,7 +150,7 @@ index aafe2567..7c097857 100644
  	{
  		MSG_WriteBytes( send, buf, 512 ); // specifically 512 bytes of zeros
  		return;
-@@ -1256,6 +1268,44 @@ void CL_SendGoldSrcConnectPacket( connprotocol_t proto, netadr_t adr, int challe
+@@ -1256,6 +1272,44 @@ void CL_SendGoldSrcConnectPacket( connprotocol_t proto, netadr_t adr, int challe
  	Con_Printf( "Trying to connect with GoldSrc %i protocol\n", gs_proto );
  }
  
@@ -186,7 +195,7 @@ index aafe2567..7c097857 100644
  /*
  =======================
  CL_SendConnectPacket
-@@ -1313,6 +1363,14 @@ static void CL_SendConnectPacket( connprotocol_t proto, int challenge )
+@@ -1313,6 +1367,14 @@ static void CL_SendConnectPacket( connprotocol_t proto, int challenge )
  			}
  		}
  
@@ -201,7 +210,7 @@ index aafe2567..7c097857 100644
  		CL_SendGoldSrcConnectPacket( proto, adr, challenge, NULL, 0 );
  	}
  	else
-@@ -1434,6 +1492,11 @@ static void CL_CheckForResend( void )
+@@ -1434,6 +1496,11 @@ static void CL_CheckForResend( void )
  	if( cls.demoplayback || cls.state != ca_connecting )
  		return;
  
@@ -213,7 +222,15 @@ index aafe2567..7c097857 100644
  	if( cl_resend.value < CL_MIN_RESEND_TIME )
  		Cvar_DirectSetValue( &cl_resend, CL_MIN_RESEND_TIME );
  	else if( cl_resend.value > CL_MAX_RESEND_TIME )
-@@ -1482,6 +1545,9 @@ static void CL_CheckForResend( void )
+@@ -1478,10 +1545,17 @@ static void CL_CheckForResend( void )
+ 	else
+ 	{
+ 		// only retry so many times before failure.
++#if LAKESHARK_XASH_LCD7B
++		if( cls.connect_retry >= ( cl_rejoining ? CL_REJOIN_RETRIES : CL_CONNECTION_RETRIES ))
++#else
+ 		if( cls.connect_retry >= CL_CONNECTION_RETRIES )
++#endif
  		{
  			Con_DPrintf( S_ERROR "%s: couldn't connect\n", __func__ );
  			CL_Disconnect();
@@ -223,7 +240,7 @@ index aafe2567..7c097857 100644
  			return;
  		}
  
-@@ -1507,6 +1573,13 @@ static void CL_CheckForResend( void )
+@@ -1507,6 +1581,13 @@ static void CL_CheckForResend( void )
  		Con_Printf( "Connecting to %s... (retry #%i)\n", cls.servername, cls.connect_retry );
  		CL_SendGetChallenge( adr );
  	}
@@ -237,7 +254,17 @@ index aafe2567..7c097857 100644
  }
  
  static qboolean CL_StringToProtocol( const char *s, connprotocol_t *proto )
-@@ -1662,6 +1735,15 @@ void CL_ClearState( void )
+@@ -1567,6 +1648,9 @@ static void CL_Connect_f( void )
+ 
+ 	Con_Printf( "server %s\n", server );
+ 	CL_Disconnect();
++#if LAKESHARK_XASH_LCD7B
++	cl_rejoining = false;
++#endif
+ 
+ 	// TESTTEST: a see console during connection
+ 	UI_SetActiveMenu( false );
+@@ -1662,6 +1746,15 @@ void CL_ClearState( void )
  	PM_ClearPhysEnts( clgame.pmove );
  	NetAPI_CancelAllRequests();
  
@@ -253,7 +280,24 @@ index aafe2567..7c097857 100644
  	// wipe the entire cl structure
  	memset( &cl, 0, sizeof( cl ));
  	MSG_Clear( &cls.netchan.message );
-@@ -1882,6 +1964,10 @@ void CL_Crashed( void )
+@@ -1781,8 +1874,16 @@ CL_Reconnect
+ build a request to reconnect client
+ =====================
+ */
++#if LAKESHARK_XASH_LCD7B
++double cl_map_awaited; // since when the server owes its serverdata, 0 if it does not
++#endif
++
+ static void CL_Reconnect( qboolean setup_netchan )
+ {
++#if LAKESHARK_XASH_LCD7B
++	cl_map_awaited = host.realtime;
++	cl_rejoining = false;
++#endif
+ 	if( setup_netchan )
+ 	{
+ 		CL_SetupNetchanForProtocol( cls.net_protocol );
+@@ -1882,6 +1983,10 @@ void CL_Crashed( void )
  	Host_WriteConfig();	// write config
  }
  
@@ -264,7 +308,7 @@ index aafe2567..7c097857 100644
  /*
  =================
  CL_LocalServers_f
-@@ -1891,6 +1977,9 @@ static void CL_LocalServers_f( void )
+@@ -1891,6 +1996,9 @@ static void CL_LocalServers_f( void )
  {
  	Con_Printf( "Scanning for servers on the local network area...\n" );
  	NET_Config( true, true ); // allow remote
@@ -274,7 +318,7 @@ index aafe2567..7c097857 100644
  
  	for( int i = 0; i < 10; i++ )
  	{
-@@ -1901,6 +1990,10 @@ static void CL_LocalServers_f( void )
+@@ -1901,6 +2009,10 @@ static void CL_LocalServers_f( void )
  
  		NET_NetadrSetType( &adr, NA_BROADCAST );
  		Netchan_OutOfBandPrint( NS_CLIENT, adr, A2A_INFO" %i", PROTOCOL_VERSION );
@@ -285,7 +329,7 @@ index aafe2567..7c097857 100644
  
  		NET_NetadrSetType( &adr, NA_MULTICAST_IP6 );
  		Netchan_OutOfBandPrint( NS_CLIENT, adr, A2A_INFO" %i", PROTOCOL_VERSION );
-@@ -2306,6 +2399,16 @@ static void CL_ServerQueryChallenge( netadr_t from, int challenge )
+@@ -2306,6 +2418,16 @@ static void CL_ServerQueryChallenge( netadr_t from, int challenge )
  		CL_SendGoldSrcQuery( from, NETAPI_REQUEST_DETAILS, challenge );
  		return;
  	}
@@ -302,7 +346,7 @@ index aafe2567..7c097857 100644
  }
  
  /*
-@@ -2694,7 +2797,7 @@ qboolean CL_IsFromConnectingServer( netadr_t from )
+@@ -2694,7 +2816,7 @@ qboolean CL_IsFromConnectingServer( netadr_t from )
  
  static void CL_HandleTestPacket( netadr_t from, sizebuf_t *msg )
  {
@@ -311,7 +355,7 @@ index aafe2567..7c097857 100644
  	dword	crcValue;
  	int	realsize;
  	dword	crcValue2 = 0;
-@@ -2726,7 +2829,7 @@ static void CL_HandleTestPacket( netadr_t from, sizebuf_t *msg )
+@@ -2726,7 +2848,7 @@ static void CL_HandleTestPacket( netadr_t from, sizebuf_t *msg )
  	}
  
  	// reading test buffer
@@ -320,7 +364,7 @@ index aafe2567..7c097857 100644
  
  	// procssing the CRC
  	CRC32_ProcessBuffer( &crcValue2, recv_buf, realsize );
-@@ -2946,7 +3049,11 @@ static void CL_ErrorMsg( const char *c, const char *args, netadr_t from, sizebuf
+@@ -2946,7 +3068,11 @@ static void CL_ErrorMsg( const char *c, const char *args, netadr_t from, sizebuf
  	else if( c[0] == S2C_GOLDSRC_REJECT_BADPASSWORD )
  	{
  		if( !Q_strnicmp( &c[1], "BADPASSWORD", 11 ))
@@ -333,7 +377,29 @@ index aafe2567..7c097857 100644
  		else
  			Q_snprintf( formatted_msg, sizeof( formatted_msg ), "^3Server message^7\n%s", args + 1 );
  	}
-@@ -3358,11 +3465,31 @@ static void CL_ReadPackets( void )
+@@ -3355,14 +3481,54 @@ static void CL_ReadPackets( void )
+ 	// check timeout
+ 	if( cls.state >= ca_connected && cls.state != ca_cinematic && !cls.demoplayback )
+ 	{
++#if LAKESHARK_XASH_LCD7B
++		// Valve's server confirms the "new" of a client that it still knows from before, but never answers it. That is the
++		// case when it did not hear us leave, as after a break in the network. Leave the new connection and come again.
++		static int unanswered;
++		if( cl_map_awaited == 0.0 )
++			unanswered = 0;
++		else if( cls.state == ca_connected && unanswered < 3 )
++		{
++			const qboolean ignored = !cls.netchan.reliable_length && !cls.netchan.incomingbufs[FRAG_NORMAL_STREAM];
++			if( host.realtime - cl_map_awaited > ( ignored ? 3.0 : 15.0 ))
++			{
++				++unanswered;
++				cl_map_awaited = host.realtime;
++				Con_Printf( "The server does not send its map.\n" );
++				Cbuf_AddText( "retry\n" );
++				return;
++			}
++		}
++#endif
  		if( host.realtime - cls.netchan.last_received > cl_timeout.value )
  		{
  			Con_Printf( "\nServer connection timed out.\n" );
@@ -343,11 +409,12 @@ index aafe2567..7c097857 100644
 +				attempts = 0; // that connection worked for a while
 +			const qboolean again = attempts < (int)cl_autoretry.value;
 +			attempts = again ? attempts + 1 : 0;
- 			CL_Disconnect();
++			CL_Disconnect();
++			cl_rejoining = again;
 +			if( again )
 +				Cbuf_AddText( "retry\n" );
 +#else
-+			CL_Disconnect();
+ 			CL_Disconnect();
 +#endif
  			return;
  		}
@@ -366,7 +433,7 @@ index aafe2567..7c097857 100644
  }
  
  /*
-@@ -3547,10 +3674,10 @@ void CL_ProcessFile( qboolean successfully_received, const char *filename )
+@@ -3547,10 +3713,10 @@ void CL_ProcessFile( qboolean successfully_received, const char *filename )
  
  		if( cl.resourcesneeded.pNext == &cl.resourcesneeded )
  		{
@@ -379,7 +446,7 @@ index aafe2567..7c097857 100644
  
  			if( CL_PrecacheResources( ))
  				CL_RegisterResources( &msg, cls.net_protocol );
-@@ -3935,6 +4062,9 @@ static void CL_InitLocal( void )
+@@ -3935,6 +4101,9 @@ static void CL_InitLocal( void )
  	cl.resourcesonhand.pNext = cl.resourcesonhand.pPrev = &cl.resourcesonhand;
  
  	Cvar_RegisterVariable( &cl_ticket_generator );
@@ -640,10 +707,32 @@ index 09cd8765..c1a0d3a5 100644
  static CVAR_DEFINE_AUTO( con_showcompletion, "1", FCVAR_ARCHIVE, "perform simplified autocompletion while typing" );
  
 diff --git a/engine/client/dll_int/cl_game.c b/engine/client/dll_int/cl_game.c
-index b62dec37..80ef58ec 100644
+index b62dec37..c53eccb7 100644
 --- a/engine/client/dll_int/cl_game.c
 +++ b/engine/client/dll_int/cl_game.c
-@@ -1224,6 +1224,14 @@ static qboolean CL_LoadHudSprite( const char *szSpriteName, model_t *m_pSprite,
+@@ -905,6 +905,10 @@ void CL_DrawHUD( int state )
+ 	case CL_ACTIVE:
+ 		if( !cl.intermission )
+ 			CL_DrawScreenFade ();
++#if LAKESHARK_XASH_LCD7B
++		if( cls.key_dest == key_menu )
++			break; // the text of both would run into each other
++#endif
+ 		CL_DrawCrosshair ();
+ 		CL_DrawCenterPrint ();
+ 		clgame.dllFuncs.pfnRedraw( cl.time, cl.intermission );
+@@ -912,6 +916,10 @@ void CL_DrawHUD( int state )
+ 		break;
+ 	case CL_PAUSED:
+ 		CL_DrawScreenFade ();
++#if LAKESHARK_XASH_LCD7B
++		if( cls.key_dest == key_menu )
++			break;
++#endif
+ 		CL_DrawCrosshair ();
+ 		CL_DrawCenterPrint ();
+ 		clgame.dllFuncs.pfnRedraw( cl.time, cl.intermission );
+@@ -1224,6 +1232,14 @@ static qboolean CL_LoadHudSprite( const char *szSpriteName, model_t *m_pSprite,
  		}
  	}
  
@@ -658,7 +747,7 @@ index b62dec37..80ef58ec 100644
  	fs_offset_t size;
  	byte *buf = FS_LoadFile( szSpriteName, &size, false );
  	if( buf == NULL )
-@@ -1632,6 +1640,10 @@ static void GAME_EXPORT CL_FillRGBA( int x, int y, int w, int h, int r, int g, i
+@@ -1632,6 +1648,10 @@ static void GAME_EXPORT CL_FillRGBA( int x, int y, int w, int h, int r, int g, i
  	a = bound( 0, a, 255 );
  
  	SPR_AdjustSize( &x_, &y_, &w_, &h_ );
@@ -669,7 +758,7 @@ index b62dec37..80ef58ec 100644
  
  	ref.dllFuncs.FillRGBA( kRenderTransAdd, x_, y_, w_, h_, r, g, b, a );
  }
-@@ -1648,6 +1660,11 @@ int GAME_EXPORT CL_GetScreenInfo( SCREENINFO *pscrinfo )
+@@ -1648,6 +1668,11 @@ int GAME_EXPORT CL_GetScreenInfo( SCREENINFO *pscrinfo )
  	qboolean apply_scale_factor = false; // we don't want floating point inaccuracies
  	float scale_factor = hud_scale.value;
  
@@ -681,7 +770,7 @@ index b62dec37..80ef58ec 100644
  	if( FBitSet( hud_fontscale.flags, FCVAR_CHANGED ))
  	{
  		CL_FreeFont( &cls.creditsFont );
-@@ -3109,6 +3126,10 @@ static void GAME_EXPORT CL_FillRGBABlend( int x, int y, int w, int h, int r, int
+@@ -3109,6 +3134,10 @@ static void GAME_EXPORT CL_FillRGBABlend( int x, int y, int w, int h, int r, int
  	a = bound( 0, a, 255 );
  
  	SPR_AdjustSize( &x_, &y_, &w_, &h_ );
@@ -692,7 +781,7 @@ index b62dec37..80ef58ec 100644
  
  	ref.dllFuncs.FillRGBA( kRenderTransTexture, x_, y_, w_, h_, r, g, b, a );
  }
-@@ -3926,6 +3947,10 @@ static model_t *pfnStudio_Mod_ForName( const char *name, int crash )
+@@ -3926,6 +3955,10 @@ static model_t *pfnStudio_Mod_ForName( const char *name, int crash )
  
  static void *pfnStudio_Mod_Extradata( model_t *mod )
  {
@@ -839,7 +928,7 @@ index 0d405d4e..aa53d193 100644
  		//MsgDev( D_NOTE, "touch %d %d\n", TO_SCRN_X(x), TO_SCRN_Y(y) );
  		if( type == event_down )
 diff --git a/engine/client/parse/cl_parse.c b/engine/client/parse/cl_parse.c
-index 930c19bd..d5a7a6e5 100644
+index 930c19bd..117bc6e2 100644
 --- a/engine/client/parse/cl_parse.c
 +++ b/engine/client/parse/cl_parse.c
 @@ -131,6 +131,9 @@ void CL_ParseServerTime( sizebuf_t *msg, connprotocol_t proto )
@@ -879,7 +968,18 @@ index 930c19bd..d5a7a6e5 100644
  	MSG_BeginClientCmd( &sbuf, clc_resourcelist );
  	MSG_WriteShort( &sbuf, count );
  
-@@ -901,6 +904,25 @@ static void CL_ParseServerData( sizebuf_t *msg, connprotocol_t proto )
+@@ -813,6 +816,10 @@ static void CL_ParseServerData( sizebuf_t *msg, connprotocol_t proto )
+ 
+ 	cls.timestart = Platform_DoubleTime();
+ 	cls.demowaiting = false;	// server is changed
++#if LAKESHARK_XASH_LCD7B
++	extern double cl_map_awaited;
++	cl_map_awaited = 0.0;
++#endif
+ 
+ 	// wipe the client_t struct
+ 	if( !cls.changelevel && !cls.changedemo )
+@@ -901,6 +908,25 @@ static void CL_ParseServerData( sizebuf_t *msg, connprotocol_t proto )
  	}
  
  	Q_snprintf( mapfile, sizeof( mapfile ), "maps/%s.bsp", clgame.mapname );
@@ -905,7 +1005,7 @@ index 930c19bd..d5a7a6e5 100644
  	if( CRC32_MapFile( &cl.worldmapCRC, mapfile, cl.maxclients > 1 ))
  	{
  		// validate map checksum
-@@ -1572,6 +1594,8 @@ static void CL_SendConsistencyInfo( sizebuf_t *msg, connprotocol_t proto )
+@@ -1572,6 +1598,8 @@ static void CL_SendConsistencyInfo( sizebuf_t *msg, connprotocol_t proto )
  		vec3_t mins, maxs;
  		string filename;
  		consistency_t *pc = &cl.consistency_list[i];
@@ -914,7 +1014,7 @@ index 930c19bd..d5a7a6e5 100644
  
  		MSG_WriteOneBit( msg, 1 );
  		MSG_WriteUBitLong( msg, pc->orig_index, MAX_MODEL_BITS );
-@@ -1587,7 +1611,11 @@ static void CL_SendConsistencyInfo( sizebuf_t *msg, connprotocol_t proto )
+@@ -1587,7 +1615,11 @@ static void CL_SendConsistencyInfo( sizebuf_t *msg, connprotocol_t proto )
  		{
  			uint32_t crcFile;
  			CRC32_Init( &crcFile );
@@ -927,7 +1027,7 @@ index 930c19bd..d5a7a6e5 100644
  			crcFile = CRC32_Final( crcFile );
  			user_changed_diskfile = !Mod_ValidateCRC( filename, crcFile );
  		}
-@@ -1609,7 +1637,8 @@ static void CL_SendConsistencyInfo( sizebuf_t *msg, connprotocol_t proto )
+@@ -1609,7 +1641,8 @@ static void CL_SendConsistencyInfo( sizebuf_t *msg, connprotocol_t proto )
  		case force_model_specifybounds_if_avail:
  			if( have_file )
  			{
@@ -937,7 +1037,7 @@ index 930c19bd..d5a7a6e5 100644
  					Host_Error( "unable to find %s\n", filename );
  
  				if( user_changed_diskfile )
-@@ -1629,7 +1658,8 @@ static void CL_SendConsistencyInfo( sizebuf_t *msg, connprotocol_t proto )
+@@ -1629,7 +1662,8 @@ static void CL_SendConsistencyInfo( sizebuf_t *msg, connprotocol_t proto )
  			break;
  		case force_model_samebounds:
  		case force_model_specifybounds:
@@ -947,7 +1047,7 @@ index 930c19bd..d5a7a6e5 100644
  				Host_Error( "unable to find %s\n", filename );
  			if( user_changed_diskfile )
  			{
-@@ -1643,6 +1673,8 @@ static void CL_SendConsistencyInfo( sizebuf_t *msg, connprotocol_t proto )
+@@ -1643,6 +1677,8 @@ static void CL_SendConsistencyInfo( sizebuf_t *msg, connprotocol_t proto )
  			Host_Error( "Unknown consistency type %i\n", pc->check_type );
  			break;
  		}
@@ -956,7 +1056,7 @@ index 930c19bd..d5a7a6e5 100644
  	}
  
  	FS_AllowDirectPaths( false );
-@@ -2140,7 +2172,11 @@ static void CL_ParseCvarValue( sizebuf_t *msg, const qboolean ext, const connpro
+@@ -2140,7 +2176,11 @@ static void CL_ParseCvarValue( sizebuf_t *msg, const qboolean ext, const connpro
  	if( proto == PROTO_GOLDSRC_STEAM )
  	{
  		if( !Q_stricmp( cvarName, "sv_version" ))
