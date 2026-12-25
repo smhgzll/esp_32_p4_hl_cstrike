@@ -18,16 +18,29 @@ extern int xash_pending;                 // game task only, as all of these
 extern int xash_serial;                  // for comparison: pieces are done at once
 extern unsigned xash_joined;             // changes when all pieces are done: what they used is free again
 void xash_finish_pieces(void);
+// The same with a copy of up to PIECE_DATA bytes that the piece gets as its context.
+enum { PIECE_DATA = 32 };
+void xash_later_with(xash_range_fn fn, const void *data, int size, int begin, int end, unsigned after);
+// One that draws the view: it uses the depth, the spans and the surface cache.
+extern unsigned xash_view_end;           // the pieces of the view are the ones before this
+void xash_view_needed(void);             // waits for them, but not for the HUD and the conversion after them
+static inline void xash_later_view(xash_range_fn fn, void *context, int begin, int end, unsigned after)
+{
+    xash_later(fn, context, begin, end, after);
+    xash_view_end = xash_next_piece();
+}
 static inline void xash_work_needed(void) { if (xash_pending) xash_finish_pieces(); }
 // dst[x] = major[src[x] >> 8] | minor[src[x] & 255] for each row; strides in pixels.
 void xash_convert_screen(uint16_t *dst, int dst_stride, const uint16_t *src, int src_stride,
                          int width, int height, const uint16_t *major, const uint16_t *minor);
 // The conversion of a game's frame goes on beside the next one. Before `src` is written again:
 extern int xash_converting;  // game task only
+extern unsigned xash_shown;  // the first piece after the conversion: what draws the next picture starts after it
 void xash_finish_conversion(void);
+static inline void xash_last_picture_needed(void) { if (xash_converting) xash_finish_conversion(); }
 static inline void xash_picture_needed(void)
 {
-    if (xash_converting) xash_finish_conversion();
+    xash_last_picture_needed();
     xash_work_needed();
 }
 
@@ -53,6 +66,7 @@ void xash_profile_sample(enum xash_phase phase, int64_t elapsed);
 // Microseconds spent in a phase of active games since the start.
 uint64_t xash_profile_total(enum xash_phase phase);
 void xash_profile_memory(unsigned char mode);
+void *xash_spare_buffer(size_t size);     // NULL if it would leave too little memory
 void *xash_profile_alloc_buffer(size_t size, int depth);
 int xash_profile_surface_cache_size(int size);
 int xash_surface_cache_size(int width, int height);  // LCD-7B

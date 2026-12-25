@@ -1,3 +1,9 @@
+#ifdef CONFIG_IDF_TARGET_ESP32P4
+#include "riscv/csr.h"
+#include "soc/cache_reg.h"
+#include "soc/soc.h"
+#include "esp32p4/rom/cache.h"
+#endif
 #include "common.h"
 #include "client.h"
 #include "platform.h"
@@ -29,6 +35,23 @@ static esp_err_t display_error;
 static int64_t next_loading_frame;
 static uint16_t *pixels;
 
+#ifdef CONFIG_IDF_TARGET_ESP32P4
+// Let the second cache fetch the next line of the PSRAM by itself. Walls, pictures and depth are read row by row,
+// and code runs from there too. The same in the first cache only makes the cores wait more for each other.
+void xash_read_ahead(bool on)
+{
+    const struct l1_dcache_l2_autoload_config whole = {
+        .order = CACHE_AUTOLOAD_POSITIVE, .trigger = CACHE_AUTOLOAD_BOTH_TRIGGER, .ena0 = 1, .addr0 = SOC_EXTRAM_LOW, .size0 = 32 << 20,
+    };
+    Cache_Disable_L2_Cache_Autoload();
+    if (!on) return;
+    Cache_Config_L2_Cache_Autoload(&whole);
+    Cache_Enable_L2_Cache_Autoload();
+}
+#else
+void xash_read_ahead(bool on) { (void)on; }
+#endif
+
 #ifdef LAKESHARK_XASH_DIAGNOSTICS
 static bool capture_requested;
 static bool scanout_held;
@@ -52,6 +75,7 @@ static struct {
     unsigned target, count;
     int64_t previous_us;
     size_t min_psram;
+    unsigned instructions;
 } benchmark;
 static char last_active_map[sizeof(clgame.mapname)];
 
@@ -62,6 +86,36 @@ void xash_benchmark_start(unsigned frames)
     benchmark.target = frames;
     benchmark.min_psram = SIZE_MAX;
 }
+
+#ifdef CONFIG_IDF_TARGET_ESP32P4
+// The chip's own counters of both caches; the bus number is the core.
+static void count_cache(bool start)
+{
+    if (start) {
+        REG_WRITE(CACHE_L1_CACHE_ACS_CNT_CTRL_REG, 0x00ff0000);
+        REG_WRITE(CACHE_L2_CACHE_ACS_CNT_CTRL_REG, 0xff000000);
+        REG_WRITE(CACHE_L1_CACHE_ACS_CNT_CTRL_REG, 0x000000ff);
+        REG_WRITE(CACHE_L2_CACHE_ACS_CNT_CTRL_REG, 0x0000ff00);
+        benchmark.instructions = RV_READ_CSR(minstret);
+        return;
+    }
+    REG_WRITE(CACHE_L1_CACHE_ACS_CNT_CTRL_REG, 0);
+    REG_WRITE(CACHE_L2_CACHE_ACS_CNT_CTRL_REG, 0);
+    const unsigned n = benchmark.count;
+    ESP_LOGI("xash_bench", "core 0: %u instructions a frame", (unsigned)(RV_READ_CSR(minstret) - benchmark.instructions) / n);
+    for (int bus = 0; bus < 3; ++bus) {
+        const unsigned d1 = CACHE_L1_DBUS0_ACS_HIT_CNT_REG + bus * 20, d2 = CACHE_L2_DBUS0_ACS_HIT_CNT_REG + bus * 20;
+        const unsigned i1 = CACHE_L1_IBUS0_ACS_HIT_CNT_REG + bus * 16, i2 = CACHE_L2_IBUS0_ACS_HIT_CNT_REG + bus * 16;
+        ESP_LOGI("xash_bench", "bus %d a frame: data hit %u miss %u conflict %u written %u, L2 hit %u miss %u conflict %u read %u written %u; "
+                 "code miss %u, L2 miss %u", bus,
+                 (unsigned)REG_READ(d1) / n, (unsigned)REG_READ(d1 + 4) / n, (unsigned)REG_READ(d1 + 8) / n, (unsigned)REG_READ(d1 + 16) / n,
+                 (unsigned)REG_READ(d2) / n, (unsigned)REG_READ(d2 + 4) / n, (unsigned)REG_READ(d2 + 8) / n, (unsigned)REG_READ(d2 + 12) / n,
+                 (unsigned)REG_READ(d2 + 16) / n, (unsigned)REG_READ(i1 + 4) / n, (unsigned)REG_READ(i2 + 4) / n);
+    }
+}
+#else
+static void count_cache(bool start) { (void)start; }
+#endif
 
 static void benchmark_frame(int64_t now)
 {
@@ -84,10 +138,14 @@ static void benchmark_frame(int64_t now)
     if (free_psram < benchmark.min_psram) benchmark.min_psram = free_psram;
     if (benchmark.previous_us) benchmark.duration_us[benchmark.count++] = now - benchmark.previous_us;
     benchmark.previous_us = now;
-    if (!benchmark.count) memset(benchmark.phase_us, 0, sizeof(benchmark.phase_us));
+    if (!benchmark.count) {
+        memset(benchmark.phase_us, 0, sizeof(benchmark.phase_us));
+        count_cache(true);
+    }
     if (benchmark.count != benchmark.target) return;
 
     benchmark.target = 0;
+    count_cache(false);
     ESP_LOGI("xash_bench", "sample map=%s frames=%u psram=%zu dma_min=%zu server_us=%u view_us=%u world_us=%u entities_us=%u mix_us=%u blit_us=%u display_us=%u sim_us=%u read_us=%u send_us=%u",
              last_active_map, benchmark.count, benchmark.min_psram,
              heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA | MALLOC_CAP_8BIT),
@@ -142,6 +200,12 @@ void *xash_profile_alloc_buffer(size_t size, int depth)
                  internal ? "internal" : "default");
     }
     return buffer;
+}
+
+void *xash_spare_buffer(size_t size)
+{
+    if (heap_caps_get_free_size(MALLOC_CAP_SPIRAM) < size + 3 * 1024 * 1024 / 2) return NULL;
+    return heap_caps_malloc(size, MALLOC_CAP_SPIRAM);
 }
 
 int xash_profile_surface_cache_size(int size)
@@ -237,12 +301,13 @@ void xash_profile_sample(enum xash_phase phase, int64_t elapsed)
 static TaskHandle_t par_worker;
 static SemaphoreHandle_t par_done;
 static bool par_unavailable;
-enum { PIECES = 1024 };  // between two joins
+enum { PIECES = 1024 };
 static EXT_RAM_BSS_ATTR struct { xash_range_fn fn; void *context; short begin, end; unsigned after; } pieces[PIECES];
+static EXT_RAM_BSS_ATTR char piece_data[PIECES][PIECE_DATA] __attribute__((aligned(4)));
 // Counted without end, modulo 2^32. In internal RAM for the atomic exchanges.
 static DRAM_ATTR struct { atomic_uint added, taken, done; atomic_int asleep, posted; } line;
 int xash_pending, xash_serial;
-unsigned xash_joined;
+unsigned xash_joined, xash_view_end;
 static struct {
     xash_range_fn fn;
     void *context;
@@ -261,7 +326,9 @@ static void par_chunks(void)
 
 static bool pieces_done(unsigned before)
 {
-    return (int)(atomic_load(&line.done) - before) >= 0;
+    // Not done are the ones after `done`, up to `added`. All others are old, however long ago they were.
+    const unsigned done = atomic_load(&line.done);
+    return before - done - 1 >= atomic_load(&line.added) - done;
 }
 
 static void take_pieces(unsigned before)
@@ -296,6 +363,11 @@ void xash_finish_pieces(void)
     xash_wait_pieces(all);
     xash_pending = 0;
     xash_joined = all;
+}
+
+void xash_view_needed(void)
+{
+    xash_wait_pieces(xash_view_end);
 }
 
 #ifdef LAKESHARK_XASH_TDISPLAY
@@ -371,12 +443,22 @@ void xash_later(xash_range_fn fn, void *context, int begin, int end, unsigned af
         xash_joined = atomic_fetch_add(&line.added, 1) + 1;
         return;
     }
+    // Nobody waits for the conversion if there is something else to do. Show the picture as soon as it is there.
+    if (xash_converting && pieces_done(xash_shown)) xash_finish_conversion();
     const unsigned i = atomic_load(&line.added);
-    if (i - xash_joined == PIECES) xash_finish_pieces();
+    xash_wait_pieces(i + 1 - PIECES);  // the last user of this place
     pieces[i % PIECES] = (typeof(pieces[0])){fn, context, begin, end, after};
     xash_pending = 1;
     atomic_store(&line.added, i + 1);
     if (atomic_exchange(&line.asleep, 0)) xTaskNotifyGive(par_worker);
+}
+
+void xash_later_with(xash_range_fn fn, const void *data, int size, int begin, int end, unsigned after)
+{
+    const unsigned i = xash_next_piece();
+    xash_wait_pieces(i + 1 - PIECES);
+    memcpy(piece_data[i % PIECES], data, size);
+    xash_later(fn, piece_data[i % PIECES], begin, end, after);
 }
 
 void xash_parallel_beside(xash_range_fn fn, void *context, int count, int chunk)
@@ -483,6 +565,7 @@ void xash_convert_screen(uint16_t *dst, int dst_stride, const uint16_t *src, int
         const unsigned drawn = xash_next_piece();
         for (int row = 0; row < height; row += 16)
             xash_later(convert_rows, NULL, row, row + 16 < height ? row + 16 : height, drawn);
+        xash_shown = xash_next_piece();
         xash_converting = 1;
         return;  // and SW_UnlockBuffer leaves the frame to xash_finish_conversion
     }
@@ -491,13 +574,14 @@ void xash_convert_screen(uint16_t *dst, int dst_stride, const uint16_t *src, int
 }
 
 int xash_converting;
+unsigned xash_shown;
 static void show_frame(void);
 
 void xash_finish_conversion(void)
 {
     if (!xash_converting) return;
     xash_converting = 0;
-    xash_finish_pieces();
+    xash_wait_pieces(xash_shown);
     show_frame();
 }
 

@@ -1145,7 +1145,9 @@ if("$ENV{LAKESHARK_XASH_LCD7B}" STREQUAL "ON")
     set(board_sources "host_lcd7b.c" "input_lcd7b.c" "modules_esp32.c" "model_cache_esp32.c" "small_blocks.c")
     set(board_requires waveshare_lcd7b usb_input wifi_link espcoredump esp_partition spi_flash esp_rom)
     # GoldSrc servers send their sign-on data compressed, which the upstream network channel handles.
-    configure_file("${xash}/engine/common/net_chan.c" "${overlay}/net_chan.c" COPYONLY)
+    # It also clears its whole 64 KB for a packet of 50 bytes. That is a quarter of the second cache, every frame.
+    adapt("${xash}/engine/common/net_chan.c" "${overlay}/net_chan.c" "memset( send_buf, 0, NET_MAX_MESSAGE );"
+        "memset( send_buf, 0, Q_min( NET_MAX_MESSAGE, 256 + (( chan->reliable_length + length ) >> 3 )));")
     set(bzip2 "${xash}/3rdparty/bzip2/bzip2")
     set(BZ_VERSION "1.1.0-fwgs")
     configure_file("${bzip2}/bz_version.h.in" "${overlay}/bz_version.h" @ONLY)

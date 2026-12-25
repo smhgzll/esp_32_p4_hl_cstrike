@@ -123,6 +123,9 @@ extern const uint8_t server_end[] asm("_binary_server_module_bin_end");
 // bytes fit in PSRAM.
 void xash_trim_pcm_cache(size_t required) __attribute__((weak));
 size_t xash_path_release_memory(void);  // path_esp32.c
+#ifdef LAKESHARK_XASH_LCD7B
+int xash_ref_R_DropSpareDepth(void);  // compile_ref_soft.py
+#endif
 static TaskHandle_t game_thread;
 
 void xash_mark_game_thread(void)
@@ -131,9 +134,10 @@ void xash_mark_game_thread(void)
 }
 
 // Frees optional memory for a failed allocation: first the file cache buffers,
-// then models and sounds nobody uses, then models that were just used. Only the
+// then models and sounds nobody uses, then the renderer's second depth buffer, then
+// models that were just used. Only the
 // game thread mixes and owns the sound and model caches. False: nothing left here.
-enum { FILE_CACHE, IDLE_MODELS, IDLE_SOUNDS, ANY_MODEL, RECLAIM_STEPS };
+enum { FILE_CACHE, IDLE_MODELS, IDLE_SOUNDS, SPARE_DEPTH, ANY_MODEL, RECLAIM_STEPS };
 static bool in_use_dropped;
 
 int xash_surface_cache_must_shrink(void)
@@ -159,6 +163,11 @@ static bool reclaim_for(size_t size, int step)
         return true;
     }
 #ifdef LAKESHARK_XASH_LCD7B
+    if (step == SPARE_DEPTH) {
+        if (!xash_ref_R_DropSpareDepth()) return false;
+        ESP_LOGW("xash_memory", "No room for %zu bytes, released the second depth buffer", size);
+        return true;
+    }
     if (step == ANY_MODEL) in_use_dropped = true;
     return xash_model_cache_drop(step == IDLE_MODELS);
 #else

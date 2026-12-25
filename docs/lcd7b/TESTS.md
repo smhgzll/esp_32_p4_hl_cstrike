@@ -254,10 +254,39 @@ The text of the game (team menu, HUD) is no longer drawn under the menu, the two
 below the server list have room for their names. The team menu's view of `de_airstrip` at 400x240 now takes 45.2 ms, and
 61.1 ms with the menu open (69.5 before).
 
+**Both cores busy (26 December).** The second core used to draw beside the game, now it draws behind it: walls, sky,
+models and HUD become pieces in a line, and the game goes on to the next picture. Mean frame times on the board, in play
+with four team mates, standing at the start and looking the same way each time:
+
+| | `de_airstrip` 400x240 | 256x150 | `de_dust2` 400x240 | 256x150 |
+|---|---|---|---|---|
+| Before (90243d4) | 57.0 ms | 39.2 ms | 32.2 ms | 22.4 ms |
+| A line of pieces (35990fe) | 52.5 ms | 36.2 ms | 31.1 ms | 21.0 ms |
+| Two pictures overlap | **47.1 ms (21 FPS)** | **33.1 ms (30 FPS)** | **27.7 ms (36 FPS)** | **19.5 ms (51 FPS)** |
+
+- The last row comes from a build that also recorded who waits for whom. The same sources without that were built but not
+  measured or flashed.
+- The message of commit 35990fe says 28.1 and 18.9 ms for `de_dust2`. That is wrong: the view had turned between the runs.
+- What it took: a second depth buffer, so that the walls of the next picture are found while the models of the last one are
+  still drawn (given back when memory runs out); see-through HUD pictures and the HUD's triangles in the line, because one
+  of them made the game wait for the whole picture; reading ahead by the second-level cache (`p4_ahead 0` turns it off).
+- The second core is now idle 6 % of the time on `de_airstrip` (21 % before) and 0 % on `de_dust2` (11 %). Larger buffers
+  between the cores bring that to 0 % too, but no shorter frame (47.4 ms). From here on only less work helps.
+- 512 KB of second-level cache instead of 256: about 6 % on `c1a0`, and no internal memory left for Wi-Fi. Not used.
+
+Checked in the simulator with a view that turns in every frame and a second core that is slow at random moments: every
+picture is the same as one drawn on one core (`c1a0`, `crossfire`, `c2a5`, `boot_camp`, `c1a1a`). A version with a fault
+put in on purpose is noticed. Menus, HUD and scoreboard of Counter-Strike look right. The memory-checked build and joining
+a map again were run for the second depth buffer, but not yet for the HUD change after it.
+
 **Open, in this order:**
 
-1. A visible player costs bones for four blended poses.
-2. Not tried on the board: touch, a hub, switching the board off between saving and loading, a full server, the Steam
+1. Finish the checks of the overlap: `rejoin.sh` and `twoways.sh` with the memory-checked build, a map with little memory
+   (`cs_havana`), a change of the picture size in play. Flash the build without the measuring code: the board has one with
+   it, which works the same.
+2. Less work per frame. On `de_airstrip`, all on one core: triangles of models 21 %, walls 16 %, conversion to the
+   panel's colours 7 % (vector instructions could do that), HUD 6 %. A visible player costs bones for four blended poses.
+3. Not tried on the board: touch, a hub, switching the board off between saving and loading, a full server, the Steam
    broker.
 
 Needs the board, a card with your own game files, a keyboard and a mouse. Save the present firmware first (see the

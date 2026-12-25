@@ -169,6 +169,7 @@ frame time, load of both cores, internal RAM and PSRAM (free, lowest, largest bl
 traffic, and the time spent on world, models, sound, network, prediction, game code and display.
 
 - `p4_statlog 5` copies the overlay to the serial console every 5 seconds (115200 baud).
+- `p4_serial 1` draws everything on one core and `p4_ahead 0` stops the cache from reading ahead, both to compare.
 - `p4_bench 300` times 300 frames, `p4_capture` sends a picture, `p4_pcprofile 1` and `0` show where core 0 spends time.
 - After a crash the next start saves a dump as `logs/crash001.bin`:
   `esp-coredump info_corefile --core crash001.bin --core-format raw build-lcd7b/xash3d_lcd7b.elf`

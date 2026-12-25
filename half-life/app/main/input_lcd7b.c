@@ -616,6 +616,7 @@ void xash_pc_profile(bool start);
 
 static void capture_f(void) { xash_capture_frame(); }
 static void bench_f(void) { xash_benchmark_start(Cmd_Argc() > 1 ? Q_atoi(Cmd_Argv(1)) : 300); }
+static void ahead_f(void) { xash_read_ahead(Q_atoi(Cmd_Argv(1)) != 0); }
 static void serial_f(void) { xash_serial = Q_atoi(Cmd_Argv(1)); }
 static void pcprofile_f(void) { xash_pc_profile(Q_atoi(Cmd_Argv(1)) != 0); }
 #endif
@@ -628,6 +629,7 @@ void lcd7b_register_input(void)
 #ifdef LAKESHARK_XASH_DIAGNOSTICS
     Cmd_AddRestrictedCommand("p4_capture", capture_f, "send the next frame over the serial console as raw RGB565");
     Cmd_AddRestrictedCommand("p4_bench", bench_f, "p4_bench [frames]: time every frame and log the result");
+    Cmd_AddRestrictedCommand("p4_ahead", ahead_f, "p4_ahead 0: without the read-ahead of the second cache, to compare");
     Cmd_AddRestrictedCommand("p4_serial", serial_f, "p4_serial 1: draw everything at once instead of leaving it to core 1");
     Cmd_AddRestrictedCommand("p4_pcprofile", pcprofile_f, "p4_pcprofile 1 starts, 0 prints where core 0 spends its time");
 #endif

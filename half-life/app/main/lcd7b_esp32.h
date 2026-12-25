@@ -8,3 +8,4 @@ void xash_fatal_message(const char *text);
 void lcd7b_cursor_resized(float scale_x, float scale_y);
 /* Console variables and commands of input_lcd7b.c. */
 void lcd7b_register_input(void);
+void xash_read_ahead(bool on); // of the second cache

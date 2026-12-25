@@ -320,6 +320,14 @@ byte *GL_ResampleIndexedTexture( const byte *source, const byte *palette,
 def compact_blending(source_dir, output):
     header = adapt(source_dir / "r_local.h", output / "r_local.h", {
         "// #define SEPARATE_BLIT": "#define SEPARATE_BLIT",
+        # two buffers of these are as large as one was
+        "\tint            u, v, count;\n\tstruct espan_s *pnext;":
+            "\tunsigned       u : 11, count : 11, v : 10;\n\tstruct espan_s *pnext;",
+        "\timage_t            *image;\n\tbyte               data[4];":
+            "\timage_t            *image;\n\tunsigned           drawn; // the pieces before this one read the texels\n"
+            "\tbyte               data[4];",
+        "extern short        *d_pzbuffer;":
+            "extern short        *d_pzbuffer;\nextern short        *d_pzspare; // for the next view, or NULL",
         "#define MAX_TEXTURES    1024": "#define MAX_TEXTURES    2048",
         "byte           numMips;": "byte           skyboxOnly;\n\tbyte           numMips;",
         "char           name[256];": "char           *name;",
@@ -462,7 +470,8 @@ def move_renderer_scratch(source_dir, output):
     adapt(source_dir / "r_edge.c", output / "r_edge.c", {
         "void R_ScanEdges( void )": "extern qboolean alphaspans;\n\nvoid R_ScanEdges( void )",
         "byte basespans[MAXSPANS * sizeof( espan_t ) + CACHE_SIZE];":
-            "static byte basespans[MAXSPANS * sizeof( espan_t ) + CACHE_SIZE];",
+            "static byte basespans[2][MAXSPANS * sizeof( espan_t ) + CACHE_SIZE];\n"
+            "\tstatic int  turn;\n\tstatic unsigned drawn[2]; // the pieces before these use the spans and the depth of a turn",
         "int bottom = RI.vrectbottom - 1;\n\n\tfor( iv = 0; iv < bottom; iv++ )": """
 	// The rows above a small view (the spectator's inset) still have the edges of the view drawn before it:
 	// R_BeginEdgeFrame clears only the rows of this view.
@@ -607,6 +616,7 @@ def resizable_screen(output):
         "sizeof( pixel_t ), 0 );\n\n\treturn true;": """sizeof( pixel_t ), 0 );
 	if( !d_pzbuffer || !vid.buffer )
 		gEngfuncs.Host_Error( "Not enough memory for a picture of %d x %d\\n", vid.width, vid.height );
+	R_AllocSpareDepth();
 
 	return true;""",
         "\tif( !buffer || gpGlobals->width != vid.width || gpGlobals->height != vid.height )\n\t{": """\tif( !buffer || gpGlobals->width != vid.width || gpGlobals->height != vid.height )
@@ -614,11 +624,32 @@ def resizable_screen(output):
 		// changed during this frame, R_BeginFrame starts the next one with the new size
 		if( buffer ) return;""",
         "static qboolean R_AllocScreen( void )\n{": """void R_ReleaseSurfaceCache( void );
+void R_FinishTriangles( void );
+
+// With a second depth buffer the walls of the next view are found while the models of the last one are still drawn.
+// Only where memory is left; given back when something else needs it (platform_esp32.c).
+void R_AllocSpareDepth( void )
+{
+	if( !d_pzspare && vid.buffer )
+		d_pzspare = xash_spare_buffer( vid.width * vid.height * 2 + 64 );
+}
+
+qboolean R_DropSpareDepth( void )
+{
+	if( !d_pzspare )
+		return false;
+	xash_work_needed();
+	free( d_pzspare );
+	d_pzspare = NULL;
+	return true;
+}
 
 // The next frame allocates them again, in the size of that time.
 void R_ReleaseScreen( void )
 {
+	R_FinishTriangles();
 	xash_picture_needed();
+	R_DropSpareDepth();
 	free( d_pzbuffer );
 	free( vid.buffer );
 	d_pzbuffer = NULL;
@@ -739,6 +770,8 @@ void R_CheckScreenSize( void )
     })
     main = output / "r_main.c"
     adapt(main, main, {
+        "void GAME_EXPORT R_NewMap( void )\n{\n": "void R_AllocSpareDepth( void );\n\n"
+            "void GAME_EXPORT R_NewMap( void )\n{\n\tR_AllocSpareDepth();\n",
         "void GAME_EXPORT R_BeginFrame( qboolean clearScene )\n{": """void R_CheckScreenSize( void );
 
 void GAME_EXPORT R_BeginFrame( qboolean clearScene )
@@ -1390,9 +1423,13 @@ static void D_SkyboxFillSurface( surf_t *surf )
     end = text.index("\n}\n", begin)
     text = text[:begin] + """	if( memcmp( sky_faces, faces, sizeof( sky_faces )))
 	{
-		xash_work_needed();
+		xash_view_needed();
 		memcpy( sky_faces, faces, sizeof( sky_faces ));
 	}
+
+	// R_RenderScene has waited for the sky of the last view.
+	if( sky_frame != tr.framecount )
+		sky_frame = tr.framecount, sky_count = 0;
 
 	int first = -1; // of the spans that are not in a piece yet
 
@@ -1400,24 +1437,22 @@ static void D_SkyboxFillSurface( surf_t *surf )
 	{
 		if( first >= 0 && ( sky_count - first == 8 || sky_count == ARRAYSIZE( sky_spans )))
 		{
-			xash_later( D_SkyboxFillSpans, NULL, first, sky_count, xash_joined );
+			xash_later_view( D_SkyboxFillSpans, NULL, first, sky_count, xash_shown );
 			first = -1;
 		}
 		if( sky_count == ARRAYSIZE( sky_spans ))
-			xash_work_needed();
-		if( sky_joined != xash_joined )
-			sky_joined = xash_joined, sky_count = 0;
+			xash_view_needed(), sky_count = 0;
 		if( first < 0 )
 			first = sky_count;
 		sky_spans[sky_count++] = span;
 	}
 	if( first >= 0 )
-		xash_later( D_SkyboxFillSpans, NULL, first, sky_count, xash_joined );
+		xash_later_view( D_SkyboxFillSpans, NULL, first, sky_count, xash_shown );
 	sky_drawn = xash_next_piece();""" + text[end:]
     text = text.replace("static void D_SkyboxFillSurface( surf_t *surf )\n", """static const image_t *sky_faces[SKYBOX_MAX_SIDES];
 static const espan_t *sky_spans[1024];
 static int           sky_count;
-static unsigned      sky_joined;
+static int           sky_frame;
 unsigned             sky_drawn; // the pieces before this one still use the present view
 
 // Where a ray meets the cube: the face, and the texel in 16.16. -1 for a ray along the face.
@@ -1759,69 +1794,18 @@ def depth_while_scanning(output):
 
 
 def share_hole_spans(output):
-    # Faces of plants, fences and glass one after the other, but the rows of a large one on both cores.
-    # The rows of one face never overlap, so the picture stays the same.
     edge = output / "r_edge.c"
     adapt(edge, edge, {
-        "static void D_AlphaSurf( surf_t *s )": """extern void xash_parallel_for( void (*fn)( void *, int, int ), void *context, int count, int chunk );
-
-typedef struct
-{
-	espan_t *parts[8];
-	int      rendermode, alpha;
-} hole_spans_t;
-
-static void D_DrawHoleSpans( void *context, int begin, int end )
-{
-	const hole_spans_t *job = context;
-	for( int i = begin; i < end; i++ )
-	{
-		if( job->rendermode == kRenderTransAlpha )
-			D_AlphaSpans16( job->parts[i] );
-		else if( job->rendermode == kRenderTransAdd )
-			D_AddSpans16( job->parts[i] );
-		else
-			D_BlendSpans16( job->parts[i], job->alpha );
-	}
-}
-
-static void D_ShareHoleSpans( espan_t *spans, int alpha )
-{
-	hole_spans_t job = { { spans }, RI.currententity->curstate.rendermode, alpha };
-	int pixels = 0, count = 1;
-	for( const espan_t *span = spans; span; span = span->pnext )
-		pixels += span->count;
-	if( pixels >= 1200 )
-	{
-		const int share = Q_max( pixels / 8, 400 );
-		int part = 0;
-		// The list is not used again after this face, it can stay cut.
-		for( espan_t *span = spans, *next; span; span = next )
-		{
-			next = span->pnext;
-			part += span->count;
-			if( part > share && next && count < 8 )
-			{
-				span->pnext = NULL;
-				job.parts[count++] = next;
-				part = 0;
-			}
-		}
-	}
-	if( count > 1 )
-		xash_parallel_for( D_DrawHoleSpans, &job, count, 1 );
-	else
-		D_DrawHoleSpans( &job, 0, 1 );
-}
-
-static void D_AlphaSurf( surf_t *s )""",
+        "static void D_AlphaSurf( surf_t *s )":
+            "extern void D_QueueHoleSpans( espan_t *, int, int );\n\nstatic void D_AlphaSurf( surf_t *s )",
+        "\t\tTurbulentZ8( s->spans, alpha );": "\t\txash_picture_needed();\n\t\tTurbulentZ8( s->spans, alpha );",
         """		if( RI.currententity->curstate.rendermode == kRenderTransAlpha )
 			D_AlphaSpans16( s->spans );
 		else if( RI.currententity->curstate.rendermode == kRenderTransAdd )
 			D_AddSpans16( s->spans );
 		else
 			D_BlendSpans16( s->spans, alpha );
-""": "\t\tD_ShareHoleSpans( s->spans, alpha );\n",
+""": "\t\tD_QueueHoleSpans( s->spans, RI.currententity->curstate.rendermode, alpha );\n",
     })
     # Most of these pixels are behind something: look at the depth before the picture of the face.
     scan = output / "r_scan.c"
@@ -2715,21 +2699,25 @@ def parallel_world_spans(output):
     scan = output / "r_scan.c"
     text = scan.read_text(encoding="utf-8")
     bodies = {}
-    for name in ("D_DrawSpans16",):
-        start = text.index("void " + name + "( espan_t *pspan )")
+    for name in ("D_DrawSpans16", "D_AlphaSpans16", "D_AddSpans16", "D_BlendSpans16"):
+        start = text.index("void " + name + "( espan_t *pspan")
         begin = text.index("\n{", start) + 2
         end = text.index("\n}", begin)
         bodies[name] = text[begin:end]
     fields = {
         "float": "d_sdivzstepu d_tdivzstepu d_zistepu d_sdivzstepv d_tdivzstepv d_zistepv "
                  "d_sdivzorigin d_tdivzorigin d_ziorigin",
-        "int": "sadjust tadjust bbextents bbextentt cachewidth",
+        "int": "sadjust tadjust bbextents bbextentt cachewidth rendermode alpha",
         "pixel_t *": "cacheblock",
         "espan_t *": "pspan",
     }
     members = [(kind, field) for kind, names in fields.items() for field in names.split()]
     decl = "".join(f"\t{kind} {field};\n" for kind, field in members)
-    init = ", ".join(field for _, field in members)
+    init = ", ".join(f".{field} = {field}" for _, field in members) + ", .depthbuffer = d_pzbuffer"
+    # the next view may have turned to the other depth buffer by then
+    members.append(("short *", "depthbuffer"))
+    decl += "\tshort *depthbuffer;\n"
+    bodies = {name: body.replace("d_pzbuffer", "depthbuffer") for name, body in bodies.items()}
     # Keep the original rounding and dither in both raster loops.
     packet = "\ntypedef struct {\n" + decl + "} span_job_t;\n"
     for name, body in bodies.items():
@@ -2738,53 +2726,146 @@ def parallel_world_spans(output):
                           for kind, field in members if field in body)
         packet += body + "\n}\n"
     packet += """
-static span_job_t span_jobs[256];
-static int      span_count;
-static unsigned span_joined;
+static span_job_t span_jobs[512]; // a ring
+static unsigned   span_pieces[ARRAYSIZE( span_jobs )], span_count;
 
 static void D_DrawSpanJobs( void *context, int begin, int end )
 {
-	for( int i = begin; i < end; ++i )
-		D_DrawSpans16Job( &span_jobs[i] );
+	const span_job_t *job = &span_jobs[begin];
+
+	if( job->rendermode == kRenderNormal )
+		D_DrawSpans16Job( job );
+	else if( job->rendermode == kRenderTransAlpha )
+		D_AlphaSpans16Job( job );
+	else if( job->rendermode == kRenderTransAdd )
+		D_AddSpans16Job( job );
+	else
+		D_BlendSpans16Job( job );
+}
+
+static void D_QueueSpans( espan_t *pspan, int rendermode, int alpha, unsigned after )
+{
+	const int i = span_count++ % ARRAYSIZE( span_jobs );
+
+	xash_wait_pieces( span_pieces[i] ); // the last user of this place
+	span_jobs[i] = (span_job_t){ """ + init + """ };
+	xash_later_view( D_DrawSpanJobs, NULL, i, i + 1, after );
+	span_pieces[i] = xash_next_piece();
 }
 
 void D_QueueSolidSpans( espan_t *pspan )
 {
-	if( span_count == ARRAYSIZE( span_jobs ))
-		xash_work_needed();
-	if( span_joined != xash_joined )
-		span_joined = xash_joined, span_count = 0;
+	D_QueueSpans( pspan, kRenderNormal, 0, xash_shown );
+}
 
-	const int i = span_count++;
+// Faces of plants, fences and glass one after the other, but the rows of a large one on both cores: they never overlap.
+void D_QueueHoleSpans( espan_t *spans, int rendermode, int alpha )
+{
+	const unsigned drawn = xash_next_piece();
+	int            pixels = 0, part = 0, count = 1;
 
-	span_jobs[i] = (span_job_t){ """ + init + """ };
-	xash_later( D_DrawSpanJobs, NULL, i, i + 1, xash_joined );
+	if( rendermode == kRenderNormal )
+		rendermode = kRenderTransTexture; // as all others
+	for( const espan_t *span = spans; span; span = span->pnext )
+		pixels += span->count;
+	const int share = Q_max( pixels / 8, 400 );
+
+	if( pixels >= 1200 )
+	{
+		for( espan_t *span = spans, *next; span; span = next )
+		{
+			next = span->pnext;
+			part += span->count;
+			if( part > share && next && count < 8 )
+			{
+				span->pnext = NULL; // the list is not used again after this face
+				D_QueueSpans( spans, rendermode, alpha, drawn );
+				spans = next;
+				part = 0;
+				count++;
+			}
+		}
+	}
+	D_QueueSpans( spans, rendermode, alpha, drawn );
 }
 """
     scan.write_text(text + packet, encoding="utf-8")
     edge = output / "r_edge.c"
     adapt(edge, edge, {
-        "void D_DrawSurfaces( void )\n{\n": "void D_DrawSurfaces( void )\n{\n\txash_picture_needed();\n",
+        # these draw at once, where nothing else does: only the last picture must be on its way to the screen
+        "\t\tD_FlatFillSurface( s, (int)sw_clearcolor.value & 0xFFFF );":
+            "\t{\n\t\txash_last_picture_needed();\n\t\tD_FlatFillSurface( s, (int)sw_clearcolor.value & 0xFFFF );\n\t}",
+        "\t\tD_DrawflatSurfaces();\n": "\t{\n\t\txash_picture_needed();\n\t\tD_DrawflatSurfaces();\n\t}\n",
+        "\t\t\t\tD_TurbulentSurf( s );": "\t\t\t{\n\t\t\t\txash_last_picture_needed();\n\t\t\t\tD_TurbulentSurf( s );\n\t\t\t}",
+        "\t\t\t\tD_FlatFillSurface( s, 0 );": "\t\t\t\txash_last_picture_needed();\n\t\t\t\tD_FlatFillSurface( s, 0 );",
         "static void D_SolidSurf( surf_t *s )":
             "extern void D_QueueSolidSpans( espan_t * );\n\nstatic void D_SolidSurf( surf_t *s )",
         "\tD_DrawSpans16( s->spans );\n\n\tD_DrawZSpans( s->spans );":
-            "\tD_QueueSolidSpans( s->spans );",
+            "\tD_QueueSolidSpans( s->spans );\n\tpcurrentcache->drawn = xash_next_piece();",
+        "alpha );\n\t}\n\n\tVectorCopy( world_transformed_modelorg,":
+            "alpha );\n\t\tpcurrentcache->drawn = xash_next_piece();\n\t}\n\n\tVectorCopy( world_transformed_modelorg,",
+        "((uintptr_t)( basespans + CACHE_SIZE - 1 )": "((uintptr_t)( basespans[turn] + CACHE_SIZE - 1 )",
+        "\tespan_t *basespan_p = (espan_t *)": """	if( !alphaspans )
+	{
+		// The last view is complete, but maybe not drawn yet: this one takes the other spans and the other depth.
+		R_FinishTriangles();
+		drawn[turn] = xash_view_end;
+		if( d_pzspare )
+		{
+			short *last = d_pzbuffer;
+
+			d_pzbuffer = d_pzspare;
+			d_pzspare = last;
+			turn ^= 1;
+		}
+		xash_wait_pieces( drawn[turn] );
+	}
+
+	espan_t *basespan_p = (espan_t *)""",
+        "extern qboolean alphaspans;\n\nvoid R_ScanEdges( void )":
+            "extern qboolean alphaspans;\nvoid R_FinishTriangles( void );\n\nvoid R_ScanEdges( void )",
         # the spans of the last picture or of the last part of this one are drawn before their memory is used again
-        "max_span_p = &basespan_p[MAXSPANS - RI.vrect.width];":
-            "max_span_p = &basespan_p[MAXSPANS - RI.vrect.width];\n\txash_work_needed();",
-        "\t\t\tD_DrawSurfaces();\n": "\t\t\tD_DrawSurfaces();\n\t\t\txash_work_needed();\n",
+        "max_span_p = &basespan_p[MAXSPANS - RI.vrect.width];\n\n\tspan_p = basespan_p;":
+            """max_span_p = &basespan_p[MAXSPANS - RI.vrect.width];
+
+	// see-through parts of the map go on behind the spans of the walls
+	static espan_t *free_span;
+
+	if( !alphaspans || !free_span || free_span > &basespan_p[MAXSPANS * 3 / 4] )
+	{
+		if( alphaspans )
+			xash_view_needed();
+		free_span = basespan_p;
+	}
+	span_p = free_span;""",
+        "\t\t\tD_DrawSurfaces();\n": "\t\t\tD_DrawSurfaces();\n\t\t\txash_view_needed();\n",
+        "// draw whatever's left in the span list\n\tD_DrawSurfaces();": "// draw whatever's left in the span list\n\tD_DrawSurfaces();\n\tfree_span = span_p;",
     })
     surf = output / "r_surf.c"
     adapt(surf, surf, {
         "\tif( surface->dlightframe == tr.framecount )\n\t{\n\t\t// invalidate dlight cache":
-            "\txash_work_needed(); // the spans read the cache\n\n"
+            "\tif( cache )\n\t\txash_wait_pieces( cache->drawn ); // the spans read it\n\n"
             "\tif( surface->dlightframe == tr.framecount )\n\t{\n\t\t// invalidate dlight cache",
+        # memory of the cache is used again only when the spans that read it are drawn
+        "\tnew = sc_rover;\n": "\tnew = sc_rover;\n\txash_wait_pieces( new->drawn );\n",
+        "\t\tnew->size += sc_rover->size;\n":
+            "\t\txash_wait_pieces( sc_rover->drawn );\n\t\tnew->size += sc_rover->size;\n",
+        "\t\tsc_rover->owner = NULL;\n\t\tnew->next = sc_rover;":
+            "\t\tsc_rover->owner = NULL;\n\t\tsc_rover->drawn = new->drawn;\n\t\tnew->next = sc_rover;",
+        "\tsc_rover = sc_base;\n\tsc_base->next = NULL;":
+            "\txash_work_needed();\n\tsc_rover = sc_base;\n\tsc_base->next = NULL;",
+    })
+    adapt(output / "r_main.c", output / "r_main.c", {
+        "short        *d_pzbuffer;": "short        *d_pzbuffer, *d_pzspare;",
     })
 
 
 def fast_screen_fade(source, output):
     # Alpha 1..3 keeps the screen's low six bits, 4..6 keeps the source's.
     anchor = "\tR_DrawStretchPicImplementation( x + vid.offset2d[0]"
+    drawing = (source / "r_draw.c").read_text(encoding="utf-8")
+    start = drawing.index("#pragma omp", drawing.index("void Draw_Fill( int x, int y, int w, int h )"))
+    fill_loop = drawing[start:drawing.index("\n}\n", start) + 2]
     adapt(source / "r_draw.c", output / "r_draw.c", {
         # A smaller HUD skips source pixels, and with them the thin lines of digits and letters.
         "static void R_DrawStretchPicImplementation(": """// The renderer's color is RRRGGGBB GBRGBRGB, the panel's is 565.
@@ -2987,95 +3068,51 @@ typedef struct
 	qboolean      transparent;
 	pixel_t       color;
 	int           alpha;
-} added_picture_t;
+	qboolean      modulate;
+	unsigned      end; // the first piece after it
+} picture_t;
 
-// Core 1 adds them, in their order, while the game goes on to the next ones.
-static added_picture_t added_pictures[256];
-static int             added_count;
-static unsigned        added_joined;
+// Core 1 draws them, in their order, while the game goes on to the next ones.
+static picture_t drawn_pictures[256]; // a ring
+static unsigned  picture_count;
 
 static void R_AddRows( void *context, int first, int end )
 {
-	const added_picture_t *p = context;
+	const picture_t *p = context;
 
 	for( int v = first; v < end; v++ )
 		R_AddRow( p->dest + v * p->rowbytes, p->source + (( p->skip + v ) * ( p->t2 - p->t1 ) / p->h + p->t1 ) * p->stride,
 			p->w, p->fstep, p->transparent, p->color, p->alpha );
 }
 
-extern void xash_parallel_for( void (*fn)( void *, int, int ), void *context, int count, int chunk );
+static void R_BlendRows( void *context, int first, int end )
+{
+	const picture_t *p = context;
 
-static void R_DrawStretchPicImplementation(""",
-        "#pragma omp parallel for schedule(static)\n\tfor( int v = 0; v < height; v++ )\n\t{\n\t\tint     alpha1 = vid.alpha;\n": """\
-	if( vid.rendermode == kRenderTransAdd )
+	for( int v = first; v < end; v++ )
 	{
-		if( !vid.alpha )
-			return;
+		pixel_t       *dest = p->dest + v * p->rowbytes;
+		const pixel_t *source = p->source + (( p->skip + v ) * ( p->t2 - p->t1 ) / p->h + p->t1 ) * p->stride;
+		uint          f = 0;
 
-		uint fstep = (( s2 - s1 ) << 16 ) / w;
-		int  stride = pic->width;
-
-		// Not the radar: that would take 10 ms and has nothing to lose.
-		if( w * h <= 1024 && !skip && height == h && ( t2 - t1 > h || fstep > 0x10000 ))
+		for( int u = 0; u < p->w; u++, f += p->fstep )
 		{
-			buffer = (pixel_t *)R_SmallPicture( buffer, pic->width, s1, t1, s2, t2, w, h, transparent );
-			s1 = t1 = 0, t2 = h, stride = w, fstep = 0x10000;
-		}
-		if( added_count == ARRAYSIZE( added_pictures ))
-			xash_work_needed();
-		if( added_joined != xash_joined )
-			added_joined = xash_joined, added_count = 0;
+			pixel_t src = source[f >> 16];
+			int     alpha = p->alpha;
 
-		R_PrepareAdding();
-
-		added_picture_t *p = &added_pictures[added_count++];
-		const unsigned  drawn = xash_next_piece();
-		const int       rows = Q_max( 2048 / w, 8 );
-
-		*p = (added_picture_t){ vid.buffer + y * vid.rowbytes + x, buffer + s1, w, h, stride, skip, t1, t2, vid.rowbytes,
-			fstep, transparent, vid.color, vid.alpha };
-		for( int v = 0; v < height; v += rows )
-			xash_later( R_AddRows, p, v, Q_min( v + rows, height ), drawn );
-		return;
-	}
-
-	for( int v = 0; v < height; v++ )
-	{
-		int     alpha1 = vid.alpha;
-""",
-        """			if( vid.rendermode == kRenderTransAdd )
+			if( p->transparent )
 			{
-				pixel_t screen = dest[u];
-				dest[u] = vid.addmap[( src & 0xff00 ) | ( screen >> 8 )] << 8 | ( screen & 0xff ) | (( src & 0xff ) >> 0 );
+				alpha &= src >> 13;
+				src = src << 3;
 			}
-			else if( vid.rendermode == kRenderScreenFadeModulate )
+			if( !alpha )
+				continue;
+			if( p->color != COLOR_WHITE )
+				src = BLEND_COLOR( src, p->color );
+			if( p->modulate )
 			{
-				pixel_t screen = dest[u];
-				dest[u] = BLEND_COLOR( screen, vid.color );
+				dest[u] = BLEND_COLOR( dest[u], p->color );
 			}
-			else if( alpha < 7 ) //""": """			if( vid.rendermode == kRenderScreenFadeModulate )
-			{
-				pixel_t screen = dest[u];
-				dest[u] = BLEND_COLOR( screen, vid.color );
-			}
-			else if( alpha < 7 ) //""",
-        """			if( vid.rendermode == kRenderTransAdd )
-			{
-				pixel_t screen = dest[u];
-				dest[u] = vid.addmap[( src & 0xff00 ) | ( screen >> 8 )] << 8 | ( screen & 0xff ) | (( src & 0xff ) >> 0 );
-			}
-			else if( alpha < 7 ) // && (vid.rendermode == kRenderTransAlpha || vid.rendermode == kRenderTransTexture ) )
-			{
-				pixel_t screen = dest[u];                    //  | 0xff & screen & src ;
-				dest[u] = BLEND_ALPHA( alpha, src, screen ); // vid.alphamap[( alpha << 16)|(src & 0xff00)|(screen>>8)] << 8 | (screen & 0xff) >> 3 | ((src & 0xff) >> 3);
-			}
-			else
-				dest[u] = src;
-		}
-	}
-}
-""": """			if( vid.rendermode == kRenderTransAdd )
-				dest[u] = R_AddColor( dest[u], R_Color565( src ) >> 11, R_Color565( src ) >> 5 & 63, R_Color565( src ) & 31 );
 			else if( alpha < 7 )
 				dest[u] = BLEND_ALPHA( alpha, src, dest[u] );
 			else
@@ -3083,6 +3120,42 @@ static void R_DrawStretchPicImplementation(""",
 		}
 	}
 }
+
+void R_FinishTriangles( void );
+extern void xash_parallel_for( void (*fn)( void *, int, int ), void *context, int count, int chunk );
+
+static void R_DrawStretchPicImplementation(""",
+        "#pragma omp parallel for schedule(static)\n\tfor( int v = 0; v < height; v++ )\n\t{\n\t\tint     alpha1 = vid.alpha;\n": """\
+	if( !vid.alpha )
+		return;
+
+	const qboolean add = vid.rendermode == kRenderTransAdd;
+	uint           fstep = (( s2 - s1 ) << 16 ) / w;
+	int            stride = pic->width;
+
+	// Not the radar: that would take 10 ms and has nothing to lose.
+	if( add && w * h <= 1024 && !skip && height == h && ( t2 - t1 > h || fstep > 0x10000 ))
+	{
+		buffer = (pixel_t *)R_SmallPicture( buffer, pic->width, s1, t1, s2, t2, w, h, transparent );
+		s1 = t1 = 0, t2 = h, stride = w, fstep = 0x10000;
+	}
+	R_PrepareAdding();
+
+	picture_t      *p = &drawn_pictures[picture_count++ % ARRAYSIZE( drawn_pictures )];
+	const unsigned drawn = xash_next_piece();
+	const int      rows = Q_max( 2048 / w, 8 );
+
+	xash_wait_pieces( p->end ); // of the picture that was here
+
+	*p = (picture_t){ vid.buffer + y * vid.rowbytes + x, buffer + s1, w, h, stride, skip, t1, t2, vid.rowbytes,
+		fstep, transparent, vid.color, vid.alpha, vid.rendermode == kRenderScreenFadeModulate, 0 };
+	for( int v = 0; v < height; v += rows )
+		xash_later( add ? R_AddRows : R_BlendRows, p, v, Q_min( v + rows, height ), drawn );
+	p->end = xash_next_piece();
+#if 0 // R_BlendRows
+	for( int v = 0; v < height; v++ )
+	{
+		int     alpha1 = vid.alpha;
 """,
         "void Draw_Fill( int x, int y, int w, int h )\n{\n": """typedef struct
 {
@@ -3091,6 +3164,7 @@ static void R_DrawStretchPicImplementation(""",
 	pixel_t src;
 	int alpha;
 	const pixel_t *blended; // by the upper half of the pixel below
+	qboolean add;
 } fill_t;
 
 static void R_FillRows( void *context, int first, int end )
@@ -3101,7 +3175,10 @@ static void R_FillRows( void *context, int first, int end )
 	{
 		pixel_t *dest = p->dest + v * vid.rowbytes;
 
-		if( p->blended )
+		if( p->add )
+			for( int u = 0; u < p->w; u++ )
+				dest[u] = R_AddColor( dest[u], R_Color565( p->src ) >> 11, R_Color565( p->src ) >> 5 & 63, R_Color565( p->src ) & 31 );
+		else if( p->blended )
 			for( int u = 0; u < p->w; u++ )
 				dest[u] = p->blended[dest[u] >> 8];
 		else if( p->alpha < 7 )
@@ -3115,36 +3192,39 @@ static void R_FillRows( void *context, int first, int end )
 
 void Draw_Fill( int x, int y, int w, int h )
 {
-	xash_picture_needed();
 """,
-        "#pragma omp parallel for schedule(static)\n\tfor( int v = 0; v < height; v++ )\n\t{\n\t\tpixel_t *dest = vid.buffer + ( y + v ) * vid.rowbytes + x;\n\n\t\tfor( uint u = 0; u < w; u++ )\n\t\t{\n\t\t\tif( alpha == 0 )": """	if( vid.rendermode != kRenderTransAdd && alpha > 0 && w * height >= 4096 )
-	{
-		// large ones, such as the shade behind the menu, on both cores
-		pixel_t blended[256];
-		fill_t fill = { vid.buffer + y * vid.rowbytes + x, w, src, alpha, NULL };
+        fill_loop: """	if( !alpha )
+		return;
+	R_FinishTriangles();
 
+	fill_t fill = { vid.buffer + y * vid.rowbytes + x, w, src, alpha, NULL, vid.rendermode == kRenderTransAdd };
+
+	if( !fill.add && w * height >= 4096 )
+	{
+		// large ones, such as the shade behind the menu, in pieces
+		static struct { pixel_t blended[256]; unsigned end; } tables[4];
+		static unsigned count;
+		const int       i = count++ % ARRAYSIZE( tables );
+
+		xash_wait_pieces( tables[i].end );
 		if( alpha > 3 && alpha < 7 )
 		{
-			for( int i = 0; i < 256; i++ )
-				blended[i] = BLEND_ALPHA( alpha, src, i << 8 );
-			fill.blended = blended;
+			for( int k = 0; k < 256; k++ )
+				tables[i].blended[k] = BLEND_ALPHA( alpha, src, k << 8 );
+			fill.blended = tables[i].blended;
 		}
-		xash_parallel_for( R_FillRows, &fill, height, 8 );
+
+		const unsigned drawn = xash_next_piece();
+
+		for( int v = 0; v < height; v += 16 )
+			xash_later_with( R_FillRows, &fill, sizeof( fill ), v, Q_min( v + 16, height ), drawn );
+		tables[i].end = xash_next_piece();
 		return;
 	}
-
-#pragma omp parallel for schedule(static)
-	for( int v = 0; v < height; v++ )
-	{
-		pixel_t *dest = vid.buffer + ( y + v ) * vid.rowbytes + x;
-
-		for( uint u = 0; u < w; u++ )
-		{
-			if( alpha == 0 )""",
-        anchor: """	if( vid.rendermode != kRenderTransAdd )
-		xash_picture_needed();
-	else if( xash_converting ) // added after everything drawn so far
-		xash_finish_conversion();
+	// small ones, such as the lines of the crosshair, in their turn
+	xash_later_with( R_FillRows, &fill, sizeof( fill ), 0, height, xash_next_piece() );
+}""",
+        anchor: """	R_FinishTriangles();
 	if( texnum == tr.whiteTexture && !pic->alpha_pixels && pic->pixels[0] &&
 		vid.rendermode == kRenderTransTexture && x + vid.offset2d[0] == 0 &&
 		y + vid.offset2d[1] == 0 && w == vid.width && h == vid.height &&
@@ -3156,6 +3236,7 @@ void Draw_Fill( int x, int y, int w, int h )
 		// Confirm the texture is still uniform if a mod replaced it.
 		for( int i = 1; i < width * height; ++i )
 			if( pic->pixels[0][i] != src ) goto generic;
+		xash_picture_needed();
 		if( vid.color != COLOR_WHITE )
 			src = vid.modmap[( src & 0xff00 ) | ( vid.color >> 8 )] << 8 |
 				( src & vid.color & 0xff ) | (( src & 0xff ) >> 3 );
@@ -3188,7 +3269,12 @@ void Draw_Fill( int x, int y, int w, int h )
 	}
 generic:
 """ + anchor,
+        "\tvid.color = COLOR_WHITE;\n\tvid.is2d = enable;\n": "\tR_FinishTriangles();\n\tvid.color = COLOR_WHITE;\n\tvid.is2d = enable;\n",
     })
+    # what R_BlendRows replaces
+    text = (output / "r_draw.c").read_text(encoding="utf-8")
+    begin = text.index("#if 0 // R_BlendRows\n")
+    (output / "r_draw.c").write_text(text[:begin] + text[text.index("\n}\n", begin) + 1:], encoding="utf-8")
 
 
 def subpixel_triangles(source, output, header):
@@ -3214,7 +3300,6 @@ def subpixel_triangles(source, output, header):
     })
     triapi = output / "r_triapi.c"
     adapt(triapi, triapi, {
-        "\tRI.aliasvrect = aliasvrect;\n": "\textern void R_FinishTriangles( void );\n\tR_FinishTriangles();\n\n\tRI.aliasvrect = aliasvrect;\n",
         "\tfv->v = (int)floorf( y + 0.5f );\n": "\tfv->v = (int)floorf( y + 0.5f );\n"
             "\tfv->su = bound( 0, fv->u, vid.width ) * 16;\n\tfv->sv = bound( 0, fv->v, vid.height ) * 16;\n",
         "const int dv0_ab = fa->u - fb->u, dv1_ab = fa->v - fb->v;": "const int dv0_ab = fa->su - fb->su, dv1_ab = fa->sv - fb->sv;",
@@ -3294,6 +3379,7 @@ typedef struct
 	int      row_work[MAXHEIGHT / 8 + 1]; // in pixels, by the middle row of a triangle
 	int      band_rows[BANDS + 1];
 	unsigned drawn; // the pieces before this one draw them
+	short    *depth;
 } batch_t;
 
 static batch_t batches[4], *batch = batches; // one fills while the others are drawn
@@ -3356,7 +3442,7 @@ static inline __attribute__((always_inline)) void R_BlendSpanAs( int kind, pixel
 
 		if( kind == TEXTURE_BLENDED || kind == TEXTURE_ADDED ) // alpha is in the top bits
 		{
-			alpha = src >> 13;
+			alpha = kind == TEXTURE_BLENDED ? src >> 13 & skin->alpha : src >> 13;
 			if( !alpha )
 				continue;
 			src = src << 3;
@@ -3391,7 +3477,7 @@ static void R_BlendSpan( pixel_t *dest, const short *z, int count, const skin_t 
 
 // The rows of a triangle from `from` to `to`: drawn, or written to `span` for one of the span functions.
 static inline __attribute__((always_inline)) spanpackage_t *R_WalkTriangle( const corner_t *a, const corner_t *b,
-	const corner_t *c, const skin_t *skin, int from, int to, spanpackage_t *span )
+	const corner_t *c, const skin_t *skin, short *depth, int from, int to, spanpackage_t *span )
 {
 	const int abx = b->su - a->su, aby = b->sv - a->sv, acx = c->su - a->su, acy = c->sv - a->sv;
 
@@ -3462,7 +3548,7 @@ static inline __attribute__((always_inline)) spanpackage_t *R_WalkTriangle( cons
 		const int   sat = R_GradientAt( &s, dx, dy ), tat = R_GradientAt( &t, dx, dy );
 		const int   lat = R_GradientAt( &light, dx, dy ), ziat = R_GradientAt( &zi, dx, dy );
 		pixel_t     *dest = (pixel_t *)d_viewbuffer + y * r_screenwidth + x0;
-		short       *z = d_pzbuffer + y * d_zwidth + x0;
+		short       *z = depth + y * d_zwidth + x0;
 
 		if( !span && skin->kind != SOLID )
 		{
@@ -3500,7 +3586,7 @@ static void R_DrawBands( void *context, int begin, int end )
 			const corner_t *corner = b->triangles[i].corner;
 
 			if( b->rows[i].first < to && b->rows[i].end > from )
-				R_WalkTriangle( corner, corner + 1, corner + 2, &b->skins[b->triangles[i].skin], from, to, NULL );
+				R_WalkTriangle( corner, corner + 1, corner + 2, &b->skins[b->triangles[i].skin], b->depth, from, to, NULL );
 		}
 	}
 }
@@ -3527,13 +3613,12 @@ void R_FinishTriangles( void )
 		}
 	}
 	batch->band_rows[bands] = MAXHEIGHT;
-	if( xash_converting )
-		xash_finish_conversion();
+	batch->depth = d_pzbuffer;
 
 	const unsigned drawn = xash_next_piece();
 
 	for( int band = 0; band < bands; band++ )
-		xash_later( R_DrawBands, batch, band, band + 1, drawn );
+		xash_later_view( R_DrawBands, batch, band, band + 1, drawn );
 	batch->drawn = xash_next_piece();
 
 	batch = batch == batches + ARRAYSIZE( batches ) - 1 ? batches : batch + 1;
@@ -3546,8 +3631,6 @@ static int R_TriangleKind( void )
 {
 	if( d_pdrawspans == R_PolysetFillSpans8 )
 		return SOLID;
-	if( vid.is2d ) // these also know the alpha of the 2D color
-		return IN_ORDER;
 	if( d_pdrawspans == R_PolysetDrawSpansTextureBlended )
 		return TEXTURE_BLENDED;
 	if( d_pdrawspans == R_PolysetDrawSpansBlended )
@@ -3588,8 +3671,10 @@ void R_DrawTriangle( void )
 		return; // between the pixel centres
 
 	const int    kind = R_TriangleKind();
+	// in 2D also the color's alpha, as R_DrawStretchPic does it
+	const int    alpha = kind == BLENDED || ( kind == TEXTURE_BLENDED && vid.is2d ) ? vid.alpha : 7;
 	const skin_t skin = { r_affinetridesc.pskin, r_affinetridesc.skinwidth, r_affinetridesc.skinheight, kind,
-		kind == BLENDED ? vid.alpha : 0, kind == SOLID ? 0 : vid.color };
+		alpha, kind == SOLID ? 0 : vid.color };
 
 	if( kind == BLENDED && !skin.alpha )
 		return;
@@ -3600,7 +3685,7 @@ void R_DrawTriangle( void )
 
 		R_FinishTriangles();
 		xash_picture_needed();
-		spanpackage_t *span = R_WalkTriangle( corner, corner + 1, corner + 2, &skin, first, end, spans );
+		spanpackage_t *span = R_WalkTriangle( corner, corner + 1, corner + 2, &skin, d_pzbuffer, first, end, spans );
 
 		if( span == spans )
 			return;
@@ -3744,9 +3829,9 @@ def main():
         finish_before_screenshot(output)
         wide_span_steps(root / "ref/soft", output)
         centred_dither(output)
+        share_hole_spans(output)
         parallel_world_spans(output)
         depth_while_scanning(output)
-        share_hole_spans(output)
         fast_screen_fade(root / "ref/soft", output)
         float_sincos(root, output)
         grow_surface_cache(output)
