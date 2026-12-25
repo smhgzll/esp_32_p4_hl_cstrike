@@ -759,12 +759,14 @@ void GAME_EXPORT R_BeginFrame( qboolean clearScene )
 	if( !sc_base )
 		return;
 	D_FlushCaches();
+	xash_work_needed(); // the spans read it
 	Mem_Free( sc_base );
 	sc_base = sc_rover = NULL;
 }
 
 static void R_ResizeSurfaceCache( int size )
-{""",
+{
+	xash_work_needed();""",
         "void D_FlushCaches( void )\n{\n": "void D_FlushCaches( void )\n{\n\tif( !sc_base )\n\t\treturn;\n",
         "\tls_base_surface_cache = size;\n": "\tls_base_surface_cache = size;\n\tls_checked_surface_cache = false;\n",
     })
@@ -790,6 +792,7 @@ void R_ForgetSmallPictures( const image_t *tex );
 static void GL_ReleaseUploadedPixels( image_t *tex )
 {
 	R_FinishTriangles(); // they may use it
+	xash_work_needed();
 	R_ForgetSmallPictures( tex );
 	if( tex->palette )
 	{
@@ -1259,6 +1262,21 @@ def float_sincos(root, output):
           {SINCOS_DOUBLE: SINCOS_FLOAT, **FLOAT_SQRT})
 
 
+def finish_before_screenshot(output):
+    adapt(output / "r_glblit.c", output / "r_glblit.c", {
+        "\tuint flags = IMAGE_FLIP_Y;\n\tint  width = 0, height = 0;\n":
+            "\tuint flags = IMAGE_FLIP_Y;\n\tint  width = 0, height = 0;\n\n\txash_work_needed();\n",
+    })
+
+
+def keep_view_for_sky(output):
+    adapt(output / "r_main.c", output / "r_main.c", {
+        "\ttr.framecount++;\n\n\tif( tr.map_unload )":
+            "\ttr.framecount++;\n\n\textern unsigned sky_drawn; // the view changes now\n"
+            "\txash_wait_pieces( sky_drawn );\n\n\tif( tr.map_unload )",
+    })
+
+
 def forget_decals(source_dir, output):
     """A map that is joined again stays in memory, and its surfaces kept pointing into the emptied pool.
 
@@ -1370,21 +1388,37 @@ static void D_SkyboxFillSurface( surf_t *surf )
     text = edge.read_text(encoding="utf-8")
     begin = text.index("\tfor( espan_t *span = surf->spans; span; span = span->pnext )\n", text.index("\t\t\t\tpdest[u] = (pixel_t)flat_color;"))
     end = text.index("\n}\n", begin)
-    text = text[:begin] + """\tmemcpy( sky_faces, faces, sizeof( sky_faces ));
-	int count = 0;
+    text = text[:begin] + """	if( memcmp( sky_faces, faces, sizeof( sky_faces )))
+	{
+		xash_work_needed();
+		memcpy( sky_faces, faces, sizeof( sky_faces ));
+	}
+
+	int first = -1; // of the spans that are not in a piece yet
+
 	for( espan_t *span = surf->spans; span; span = span->pnext )
 	{
-		if( count == ARRAYSIZE( sky_spans ))
+		if( first >= 0 && ( sky_count - first == 8 || sky_count == ARRAYSIZE( sky_spans )))
 		{
-			xash_parallel_for( D_SkyboxFillSpans, NULL, count, 8 );
-			count = 0;
+			xash_later( D_SkyboxFillSpans, NULL, first, sky_count, xash_joined );
+			first = -1;
 		}
-		sky_spans[count++] = span;
+		if( sky_count == ARRAYSIZE( sky_spans ))
+			xash_work_needed();
+		if( sky_joined != xash_joined )
+			sky_joined = xash_joined, sky_count = 0;
+		if( first < 0 )
+			first = sky_count;
+		sky_spans[sky_count++] = span;
 	}
-	xash_parallel_for( D_SkyboxFillSpans, NULL, count, 8 );""" + text[end:]
-    text = text.replace("static void D_SkyboxFillSurface( surf_t *surf )\n", """extern void xash_parallel_for( void (*fn)( void *, int, int ), void *context, int count, int chunk );
-static const image_t *sky_faces[SKYBOX_MAX_SIDES];
-static const espan_t *sky_spans[256];
+	if( first >= 0 )
+		xash_later( D_SkyboxFillSpans, NULL, first, sky_count, xash_joined );
+	sky_drawn = xash_next_piece();""" + text[end:]
+    text = text.replace("static void D_SkyboxFillSurface( surf_t *surf )\n", """static const image_t *sky_faces[SKYBOX_MAX_SIDES];
+static const espan_t *sky_spans[1024];
+static int           sky_count;
+static unsigned      sky_joined;
+unsigned             sky_drawn; // the pieces before this one still use the present view
 
 // Where a ray meets the cube: the face, and the texel in 16.16. -1 for a ray along the face.
 static inline int D_SkyboxTexel( const float *dir, int *s, int *t )
@@ -1675,6 +1709,53 @@ static qboolean R_BrushFaceHidden( const bedge_t *edges, int count )
 static qboolean R_BrushFaceOutside( const bedge_t *edges, int count )""",
         "if( !R_BrushFaceOutside( pbedge, j ))": "if( !R_BrushFaceOutside( pbedge, j ) && !R_BrushFaceHidden( pbedge, j ))",
     })
+
+
+def depth_while_scanning(output):
+    """The depth of the walls goes into its buffer row by row and from left to right, as the scan finds the spans.
+
+    Surface by surface nearly every row of a surface was a new line of the cache, and later again for its neighbour.
+    """
+    edge = output / "r_edge.c"
+    text = edge.read_text(encoding="utf-8")
+    text, emitted = re.subn(r"\n(\t+)(surf2?)->spans = span;\n", r"\n\1\2->spans = span;\n\1R_SpanDepth( \2, span );\n", text)
+    text, drawn = re.subn(r"\n\t+D_DrawZSpans\( s->spans \);", "", text)
+    anchor = "static void R_CleanupSpan( void )"
+    if emitted != 4 or drawn != 4 or text.count(anchor) != 1:
+        raise ValueError(f"Unexpected edge scan: {emitted} spans, {drawn} depths")
+    text = text.replace(anchor, """static inline void R_SpanDepth( const surf_t *surf, const espan_t *span )
+{
+	if( alphaspans )
+		return;
+
+	const qboolean away = surf == &surfaces[1] || surf->flags & SURF_DRAWSKY;
+	short          *dest = d_pzbuffer + d_zwidth * span->v + span->u;
+	int            count = span->count;
+	const int      step = away ? 0 : (int)( surf->d_zistepu * 0x8000 * 0x10000 );
+	const float    zi = away ? -0.9f : surf->d_ziorigin + (float)span->v * surf->d_zistepv + (float)span->u * surf->d_zistepu;
+	int            izi = (int)( zi * 0x8000 * 0x10000 );
+
+	if((uintptr_t)dest & 2 )
+	{
+		*dest++ = izi >> 16;
+		izi += step;
+		count--;
+	}
+	for( ; count > 1; count -= 2, dest += 2 )
+	{
+		const unsigned first = (unsigned)izi >> 16;
+
+		izi += step;
+		*(unsigned *)dest = first | ( izi & 0xFFFF0000 );
+		izi += step;
+	}
+	if( count > 0 )
+		*dest = izi >> 16;
+}
+
+""" + anchor)
+    text = text.replace("static inline void R_SpanDepth(", "extern qboolean alphaspans;\n\nstatic inline void R_SpanDepth(", 1)
+    edge.write_text(text, encoding="utf-8")
 
 
 def share_hole_spans(output):
@@ -2132,7 +2213,7 @@ static void R_StudioDrawPoints( void )
 			studio_par.vertbone = pvertbone;
 			studio_par.verts = pstudioverts;
 			studio_par.preproject = !vid.is2d && RI.currententity->curstate.renderfx != kRenderFxGlowShell;
-			xash_parallel_for( R_StudioTransformRange, NULL, m_pSubModel->numverts, 64 );
+			xash_parallel_beside( R_StudioTransformRange, NULL, m_pSubModel->numverts, 64 );
 		}
 		else for( i = 0; i < m_pSubModel->numverts; i++ )
 		{
@@ -2166,7 +2247,7 @@ static void R_StudioDrawPoints( void )
 			studio_par.norms = pstudionorms;
 			studio_par.flags = g_nFaceFlags;
 			studio_par.first = k;
-			xash_parallel_for( R_StudioLightRange, NULL, pmesh[j].numnorms, 32 );
+			xash_parallel_beside( R_StudioLightRange, NULL, pmesh[j].numnorms, 32 );
 			k += pmesh[j].numnorms;
 			pstudionorms += pmesh[j].numnorms;
 			pnormbone += pmesh[j].numnorms;
@@ -2583,18 +2664,43 @@ def centred_dither(output):
 					{ { -8192, -24576 }, { 24576, 8192 } },
 					{ { 8192, 24576 }, { -24576, -8192 } },
 				};
-				const int Y = pspan->v & 1;
-				do
+				const int Y = pspan->v & 1, X = ( pspan->u + spancount ) & 1;
+				const int *one = centred[X][Y], *two = centred[X ^ 1][Y]; // in turns
+				const int reachs = Y ? 24576 : 8192, reacht = Y ? 8192 : 24576;
+				const int lasts = s + sstep * ( spancount - 1 ), lastt = t + tstep * ( spancount - 1 );
+				int       s1 = s + one[0], t1 = t + one[1], s2 = s + sstep + two[0], t2 = t + tstep + two[1];
+				int       pairs = spancount >> 1;
+
+				s = lasts + sstep, t = lastt + tstep;
+				if( Q_min( s - sstep * spancount, lasts ) >= reachs && Q_max( s - sstep * spancount, lasts ) <= bbextents - reachs &&
+					Q_min( t - tstep * spancount, lastt ) >= reacht && Q_max( t - tstep * spancount, lastt ) <= bbextentt - reacht )
 				{
-					const int X = ( pspan->u + spancount ) & 1;
-					int ds = s + centred[X][Y][0], dt = t + centred[X][Y][1];
-					ds = ds < 0 ? 0 : ds > bbextents ? bbextents : ds;
-					dt = dt < 0 ? 0 : dt > bbextentt ? bbextentt : dt;
-					*pdest++ = *( pbase + ( ds >> 16 ) + ( dt >> 16 ) * cachewidth );
-					s += sstep;
-					t += tstep;
+					for( ; pairs > 0; pairs-- )
+					{
+						const pixel_t first = pbase[( s1 >> 16 ) + ( t1 >> 16 ) * cachewidth];
+						const pixel_t second = pbase[( s2 >> 16 ) + ( t2 >> 16 ) * cachewidth];
+
+						pdest[0] = first;
+						pdest[1] = second;
+						pdest += 2;
+						s1 += 2 * sstep, t1 += 2 * tstep, s2 += 2 * sstep, t2 += 2 * tstep;
+					}
+					if( spancount & 1 )
+						*pdest++ = pbase[( s1 >> 16 ) + ( t1 >> 16 ) * cachewidth];
 				}
-				while( --spancount > 0 );
+				else // near the edge of the surface
+				{
+#define INSIDE( v, most ) (( v ) < 0 ? 0 : ( v ) > ( most ) ? ( most ) : ( v ))
+					for( ; pairs > 0; pairs-- )
+					{
+						*pdest++ = pbase[( INSIDE( s1, bbextents ) >> 16 ) + ( INSIDE( t1, bbextentt ) >> 16 ) * cachewidth];
+						*pdest++ = pbase[( INSIDE( s2, bbextents ) >> 16 ) + ( INSIDE( t2, bbextentt ) >> 16 ) * cachewidth];
+						s1 += 2 * sstep, t1 += 2 * tstep, s2 += 2 * sstep, t2 += 2 * tstep;
+					}
+					if( spancount & 1 )
+						*pdest++ = pbase[( INSIDE( s1, bbextents ) >> 16 ) + ( INSIDE( t1, bbextentt ) >> 16 ) * cachewidth];
+#undef INSIDE
+				}
 			}
 """
     if body.count(old) != 1:
@@ -2604,11 +2710,12 @@ def centred_dither(output):
 
 
 def parallel_world_spans(output):
-    # Freeze opaque span gradients and drain the queue before cache writes.
+    # Freeze opaque span gradients and drain the queue before cache writes. Core 1 fills in the colors while this
+    # core writes the depth and goes on to the models, which it leaves out where the depth hides them.
     scan = output / "r_scan.c"
     text = scan.read_text(encoding="utf-8")
     bodies = {}
-    for name in ("D_DrawSpans16", "D_DrawZSpans"):
+    for name in ("D_DrawSpans16",):
         start = text.index("void " + name + "( espan_t *pspan )")
         begin = text.index("\n{", start) + 2
         end = text.index("\n}", begin)
@@ -2631,33 +2738,27 @@ def parallel_world_spans(output):
                           for kind, field in members if field in body)
         packet += body + "\n}\n"
     packet += """
-extern void xash_parallel_for( void (*fn)( void *, int, int ), void *context, int count, int chunk );
-static span_job_t span_jobs[128];
-static int span_count;
+static span_job_t span_jobs[256];
+static int      span_count;
+static unsigned span_joined;
 
 static void D_DrawSpanJobs( void *context, int begin, int end )
 {
 	for( int i = begin; i < end; ++i )
-	{
 		D_DrawSpans16Job( &span_jobs[i] );
-		D_DrawZSpansJob( &span_jobs[i] );
-	}
-}
-
-void D_FinishSolidSpans( void )
-{
-	if( span_count >= 8 )
-		xash_parallel_for( D_DrawSpanJobs, NULL, span_count, 2 );
-	else if( span_count )
-		D_DrawSpanJobs( NULL, 0, span_count );
-	span_count = 0;
 }
 
 void D_QueueSolidSpans( espan_t *pspan )
 {
-	span_jobs[span_count++] = (span_job_t){ """ + init + """ };
-	if( span_count == sizeof( span_jobs ) / sizeof( span_jobs[0] ))
-		D_FinishSolidSpans();
+	if( span_count == ARRAYSIZE( span_jobs ))
+		xash_work_needed();
+	if( span_joined != xash_joined )
+		span_joined = xash_joined, span_count = 0;
+
+	const int i = span_count++;
+
+	span_jobs[i] = (span_job_t){ """ + init + """ };
+	xash_later( D_DrawSpanJobs, NULL, i, i + 1, xash_joined );
 }
 """
     scan.write_text(text + packet, encoding="utf-8")
@@ -2665,17 +2766,18 @@ void D_QueueSolidSpans( espan_t *pspan )
     adapt(edge, edge, {
         "void D_DrawSurfaces( void )\n{\n": "void D_DrawSurfaces( void )\n{\n\txash_picture_needed();\n",
         "static void D_SolidSurf( surf_t *s )":
-            "extern void D_QueueSolidSpans( espan_t * );\nextern void D_FinishSolidSpans( void );\n\n"
-            "static void D_SolidSurf( surf_t *s )",
+            "extern void D_QueueSolidSpans( espan_t * );\n\nstatic void D_SolidSurf( surf_t *s )",
         "\tD_DrawSpans16( s->spans );\n\n\tD_DrawZSpans( s->spans );":
             "\tD_QueueSolidSpans( s->spans );",
-        "\t\t\t\tD_SolidSurf( s );\n\t\t}":
-            "\t\t\t\tD_SolidSurf( s );\n\t\t}\n\t\tD_FinishSolidSpans();",
+        # the spans of the last picture or of the last part of this one are drawn before their memory is used again
+        "max_span_p = &basespan_p[MAXSPANS - RI.vrect.width];":
+            "max_span_p = &basespan_p[MAXSPANS - RI.vrect.width];\n\txash_work_needed();",
+        "\t\t\tD_DrawSurfaces();\n": "\t\t\tD_DrawSurfaces();\n\t\t\txash_work_needed();\n",
     })
     surf = output / "r_surf.c"
     adapt(surf, surf, {
         "\tif( surface->dlightframe == tr.framecount )\n\t{\n\t\t// invalidate dlight cache":
-            "\textern void D_FinishSolidSpans( void );\n\tD_FinishSolidSpans();\n\n"
+            "\txash_work_needed(); // the spans read the cache\n\n"
             "\tif( surface->dlightframe == tr.framecount )\n\t{\n\t\t// invalidate dlight cache",
     })
 
@@ -2752,6 +2854,7 @@ static int     small_count, small_used;
 
 static void R_ForgetAllSmallPictures( void )
 {
+	xash_work_needed(); // they may still be on their way to the screen
 	memset( small_pictures, 0, sizeof( small_pictures ));
 	small_count = small_used = 0;
 }
@@ -2818,38 +2921,60 @@ static inline pixel_t R_AddColor( pixel_t screen, unsigned r, unsigned g, unsign
 	return R_PackColor( Q_min( r, 31 ), Q_min( g, 63 ), Q_min( b, 31 ));
 }
 
-// Most of the HUD: added to the picture, so black needs no work.
-static void R_AddRow( pixel_t *dest, const pixel_t *source, int w, uint fstep, qboolean transparent )
+// The parts of a color side by side with room for a carry above each: green << 21 | red << 11 | blue.
+static uint32_t wide_high[256], wide_low[256];
+static pixel_t  packed_red[32], packed_green[64], packed_blue[32];
+
+static void R_PrepareAdding( void )
 {
-	const unsigned color = R_Color565( vid.color ), alpha = vid.alpha;
-	const unsigned red = ( color >> 11 ) + 1, green = ( color >> 5 & 63 ) + 1, blue = ( color & 31 ) + 1;
-	unsigned  added = 0, last = 0; // green << 21 | red << 11 | blue: room for a carry above each
-	uint      f = 0;
-
-	for( int u = 0; u < w; u++, f += fstep )
+	if( packed_blue[31] )
+		return;
+	for( int i = 0; i < 256; i++ )
 	{
-		pixel_t src = source[f >> 16];
+		const unsigned high = R_Color565( i << 8 ), low = R_Color565( i );
 
-		if( transparent )
-		{
-			if( !( alpha & src >> 13 ))
-				continue;
-			src <<= 3;
-		}
-		if( !src )
-			continue;
+		wide_high[i] = ( high | high << 16 ) & 0x07e0f81f;
+		wide_low[i] = ( low | low << 16 ) & 0x07e0f81f;
+	}
+	for( int i = 0; i < 64; i++ )
+	{
+		packed_green[i] = R_PackColor( 0, i, 0 );
+		if( i < 32 )
+			packed_red[i] = R_PackColor( i, 0, 0 ), packed_blue[i] = R_PackColor( 0, 0, i );
+	}
+}
+
+// Most of the HUD: added to the picture, so black needs no work.
+static void R_AddRow( pixel_t *dest, const pixel_t *source, int w, uint fstep, qboolean transparent, pixel_t tint,
+	unsigned alpha )
+{
+	const unsigned color = R_Color565( tint );
+	const unsigned red = ( color >> 11 ) + 1, green = ( color >> 5 & 63 ) + 1, blue = ( color & 31 ) + 1;
+	const pixel_t  *end = dest + w;
+	unsigned       added = 0, last = 0;
+	uint           f = 0;
+
+	for( ; dest < end; dest++, f += fstep )
+	{
+		const pixel_t src = source[f >> 16];
+
 		if( src != last ) // the radar is mostly one color
 		{
-			const unsigned c = R_Color565( src );
+			const pixel_t  shown = !transparent ? src : alpha & src >> 13 ? src << 3 : 0;
+			const unsigned c = R_Color565( shown );
+
 			added = (( c >> 5 & 63 ) * green >> 6 ) << 21 | (( c >> 11 ) * red >> 5 ) << 11 | ( c & 31 ) * blue >> 5;
 			last = src;
 		}
-		unsigned sum = R_Color565( dest[u] );
-		sum = (( sum | sum << 16 ) & 0x07e0f81f ) + added;
+		if( !added )
+			continue;
+
+		unsigned       sum = ( wide_high[*dest >> 8] | wide_low[*dest & 255] ) + added;
 		const unsigned over = sum & 0x08010020;
+
 		if( over )
 			sum |= over - (( over & 0x00010020 ) >> 5 ) - (( over & 0x08000000 ) >> 6 );
-		dest[u] = R_PackColor( sum >> 11 & 31, sum >> 21 & 63, sum & 31 );
+		*dest = packed_green[sum >> 21 & 63] | packed_red[sum >> 11 & 31] | packed_blue[sum & 31];
 	}
 }
 
@@ -2857,18 +2982,25 @@ typedef struct
 {
 	pixel_t       *dest;
 	const pixel_t *source;
-	int           w, h, stride, skip, t1, t2;
+	int           w, h, stride, skip, t1, t2, rowbytes;
 	uint          fstep;
 	qboolean      transparent;
+	pixel_t       color;
+	int           alpha;
 } added_picture_t;
+
+// Core 1 adds them, in their order, while the game goes on to the next ones.
+static added_picture_t added_pictures[256];
+static int             added_count;
+static unsigned        added_joined;
 
 static void R_AddRows( void *context, int first, int end )
 {
 	const added_picture_t *p = context;
 
 	for( int v = first; v < end; v++ )
-		R_AddRow( p->dest + v * vid.rowbytes, p->source + (( p->skip + v ) * ( p->t2 - p->t1 ) / p->h + p->t1 ) * p->stride,
-			p->w, p->fstep, p->transparent );
+		R_AddRow( p->dest + v * p->rowbytes, p->source + (( p->skip + v ) * ( p->t2 - p->t1 ) / p->h + p->t1 ) * p->stride,
+			p->w, p->fstep, p->transparent, p->color, p->alpha );
 }
 
 extern void xash_parallel_for( void (*fn)( void *, int, int ), void *context, int count, int chunk );
@@ -2889,11 +3021,21 @@ static void R_DrawStretchPicImplementation(""",
 			buffer = (pixel_t *)R_SmallPicture( buffer, pic->width, s1, t1, s2, t2, w, h, transparent );
 			s1 = t1 = 0, t2 = h, stride = w, fstep = 0x10000;
 		}
-		added_picture_t p = { vid.buffer + y * vid.rowbytes + x, buffer + s1, w, h, stride, skip, t1, t2, fstep, transparent };
-		if( w * height > 1024 )
-			xash_parallel_for( R_AddRows, &p, height, 8 );
-		else
-			R_AddRows( &p, 0, height );
+		if( added_count == ARRAYSIZE( added_pictures ))
+			xash_work_needed();
+		if( added_joined != xash_joined )
+			added_joined = xash_joined, added_count = 0;
+
+		R_PrepareAdding();
+
+		added_picture_t *p = &added_pictures[added_count++];
+		const unsigned  drawn = xash_next_piece();
+		const int       rows = Q_max( 2048 / w, 8 );
+
+		*p = (added_picture_t){ vid.buffer + y * vid.rowbytes + x, buffer + s1, w, h, stride, skip, t1, t2, vid.rowbytes,
+			fstep, transparent, vid.color, vid.alpha };
+		for( int v = 0; v < height; v += rows )
+			xash_later( R_AddRows, p, v, Q_min( v + rows, height ), drawn );
 		return;
 	}
 
@@ -2999,7 +3141,10 @@ void Draw_Fill( int x, int y, int w, int h )
 		for( uint u = 0; u < w; u++ )
 		{
 			if( alpha == 0 )""",
-        anchor: """	xash_picture_needed();
+        anchor: """	if( vid.rendermode != kRenderTransAdd )
+		xash_picture_needed();
+	else if( xash_converting ) // added after everything drawn so far
+		xash_finish_conversion();
 	if( texnum == tr.whiteTexture && !pic->alpha_pixels && pic->pixels[0] &&
 		vid.rendermode == kRenderTransTexture && x + vid.offset2d[0] == 0 &&
 		y + vid.offset2d[1] == 0 && w == vid.width && h == vid.height &&
@@ -3118,9 +3263,10 @@ static inline int R_GradientAt( const gradient_t *g, float x, float y )
 	return bound( g->least, value, g->most );
 }
 
-// A model's triangles wait here until both cores draw them, each its own rows of the picture.
-#define MAX_TRIANGLES 768
-#define MAX_SKINS     64
+// Triangles wait here until core 1 draws them, or both cores, each its own rows of the picture.
+#define MAX_TRIANGLES 256
+#undef MAX_SKINS
+#define MAX_SKINS     128
 #define BANDS         6
 
 typedef struct
@@ -3129,24 +3275,28 @@ typedef struct
 	int   s, t, l, zi;
 } corner_t;
 
+enum { SOLID, BLENDED, TEXTURE_BLENDED, ADDED, TEXTURE_ADDED, GLOW, IN_ORDER }; // how a triangle meets the picture
+
 typedef struct
 {
 	const pixel_t *pixels;
 	int           width, height;
+	byte          kind, alpha;
+	pixel_t       color;
 } skin_t;
 
-static struct
+typedef struct
 {
-	corner_t corner[3];
-	int      skin;
-} triangles[MAX_TRIANGLES];
-static struct { short first, end; } triangle_rows[MAX_TRIANGLES];
-static skin_t triangle_skins[MAX_SKINS];
-static int    triangle_count, skin_count, triangle_work;
-static int    row_work[MAXHEIGHT / 8 + 1]; // in pixels, by the middle row of a triangle
-static int    band_rows[BANDS + 1];
+	struct { corner_t corner[3]; int skin; } triangles[MAX_TRIANGLES];
+	struct { short first, end; } rows[MAX_TRIANGLES];
+	skin_t   skins[MAX_SKINS];
+	int      count, skin_count, work;
+	int      row_work[MAXHEIGHT / 8 + 1]; // in pixels, by the middle row of a triangle
+	int      band_rows[BANDS + 1];
+	unsigned drawn; // the pieces before this one draw them
+} batch_t;
 
-extern void xash_parallel_for( void (*fn)( void *, int, int ), void *context, int count, int chunk );
+static batch_t batches[4], *batch = batches; // one fills while the others are drawn
 
 static inline void R_FillSpan( pixel_t *dest, short *z, int count, const skin_t *skin, int s, int t, int light, int zi,
 	int sstep, int tstep, int lstep, int zistep )
@@ -3181,6 +3331,62 @@ static inline void R_FillSpan( pixel_t *dest, short *z, int count, const skin_t 
 		light += lstep, zi += zistep;
 	}
 	while( --count );
+}
+
+// The same for what is not solid. The depth stays as it is.
+static inline __attribute__((always_inline)) void R_BlendSpanAs( int kind, pixel_t *dest, const short *z, int count,
+	const skin_t *skin, int s, int t, int zi, int sstep, int tstep, int zistep )
+{
+	const pixel_t  *pixels = skin->pixels;
+	const int      width = skin->width;
+	const unsigned texels = width * skin->height;
+
+	for( ; count > 0; count--, dest++, z++, s += sstep, t += tstep, zi += zistep )
+	{
+		if( kind != GLOW && ( zi >> 16 ) < *z )
+			continue;
+
+		const unsigned texel = ( t >> 16 ) * width + ( s >> 16 );
+
+		if( texel >= texels )
+			continue;
+
+		pixel_t src = pixels[texel];
+		int     alpha = kind == BLENDED ? skin->alpha : 7;
+
+		if( kind == TEXTURE_BLENDED || kind == TEXTURE_ADDED ) // alpha is in the top bits
+		{
+			alpha = src >> 13;
+			if( !alpha )
+				continue;
+			src = src << 3;
+		}
+		else if( kind != BLENDED && src == TRANSPARENT_COLOR )
+			continue;
+
+		src = BLEND_COLOR( src, skin->color );
+		if( kind == ADDED || kind == TEXTURE_ADDED || kind == GLOW )
+		{
+			*dest = BLEND_ADD( src, *dest );
+		}
+		else if( alpha == 7 )
+			*dest = src;
+		else
+		{
+			*dest = BLEND_ALPHA( alpha, src, *dest );
+		}
+	}
+}
+
+static void R_BlendSpan( pixel_t *dest, const short *z, int count, const skin_t *skin, int s, int t, int zi,
+	int sstep, int tstep, int zistep )
+{
+#define AS( kind ) case kind: R_BlendSpanAs( kind, dest, z, count, skin, s, t, zi, sstep, tstep, zistep ); break;
+	switch( skin->kind )
+	{
+	AS( BLENDED ) AS( TEXTURE_BLENDED ) AS( ADDED ) AS( TEXTURE_ADDED ) AS( GLOW )
+	}
+#undef AS
 }
 
 // The rows of a triangle from `from` to `to`: drawn, or written to `span` for one of the span functions.
@@ -3258,6 +3464,11 @@ static inline __attribute__((always_inline)) spanpackage_t *R_WalkTriangle( cons
 		pixel_t     *dest = (pixel_t *)d_viewbuffer + y * r_screenwidth + x0;
 		short       *z = d_pzbuffer + y * d_zwidth + x0;
 
+		if( !span && skin->kind != SOLID )
+		{
+			R_BlendSpan( dest, z, x1 - x0, skin, sat, tat, ziat, sstep, tstep, zistep );
+			continue;
+		}
 		if( !span )
 		{
 			R_FillSpan( dest, z, x1 - x0, skin, sat, tat, lat, ziat, sstep, tstep, lstep, zistep );
@@ -3278,49 +3489,76 @@ static inline __attribute__((always_inline)) spanpackage_t *R_WalkTriangle( cons
 
 static void R_DrawBands( void *context, int begin, int end )
 {
-	(void)context;
+	const batch_t *b = context;
+
 	for( int band = begin; band < end; band++ )
 	{
-		const int from = band_rows[band], to = band_rows[band + 1];
+		const int from = b->band_rows[band], to = b->band_rows[band + 1];
 
-		for( int i = 0; i < triangle_count; i++ )
+		for( int i = 0; i < b->count; i++ )
 		{
-			const corner_t *corner = triangles[i].corner;
+			const corner_t *corner = b->triangles[i].corner;
 
-			if( triangle_rows[i].first < to && triangle_rows[i].end > from )
-				R_WalkTriangle( corner, corner + 1, corner + 2, &triangle_skins[triangles[i].skin], from, to, NULL );
+			if( b->rows[i].first < to && b->rows[i].end > from )
+				R_WalkTriangle( corner, corner + 1, corner + 2, &b->skins[b->triangles[i].skin], from, to, NULL );
 		}
 	}
 }
 
-// Before anything else reads or writes the picture, its depth or a texture.
+// Hands over the triangles so far. What reads or writes the picture itself or changes a texture then has to wait for
+// them with xash_work_needed or xash_picture_needed.
 void R_FinishTriangles( void )
 {
-	if( !triangle_count )
+	if( !batch->count )
 		return;
 
 	int bands = 1;
 
-	band_rows[0] = 0;
-	if( triangle_work >= 1500 ) // less is done before the other core has woken up
+	batch->band_rows[0] = 0;
+	if( batch->work >= 1500 )
 	{
 		int work = 0;
 
 		for( int row = 0; row < MAXHEIGHT / 8 && bands < BANDS; row++ )
 		{
-			work += row_work[row];
-			if( work >= triangle_work * bands / BANDS )
-				band_rows[bands++] = ( row + 1 ) * 8;
+			work += batch->row_work[row];
+			if( work >= batch->work * bands / BANDS )
+				batch->band_rows[bands++] = ( row + 1 ) * 8;
 		}
 	}
-	band_rows[bands] = MAXHEIGHT;
-	memset( row_work, 0, sizeof( row_work ));
+	batch->band_rows[bands] = MAXHEIGHT;
+	if( xash_converting )
+		xash_finish_conversion();
 
-	if( bands > 1 )
-		xash_parallel_for( R_DrawBands, NULL, bands, 1 );
-	else
-		R_DrawBands( NULL, 0, 1 );
-	triangle_count = skin_count = triangle_work = 0;
+	const unsigned drawn = xash_next_piece();
+
+	for( int band = 0; band < bands; band++ )
+		xash_later( R_DrawBands, batch, band, band + 1, drawn );
+	batch->drawn = xash_next_piece();
+
+	batch = batch == batches + ARRAYSIZE( batches ) - 1 ? batches : batch + 1;
+	xash_wait_pieces( batch->drawn );
+	batch->count = batch->skin_count = batch->work = 0;
+	memset( batch->row_work, 0, sizeof( batch->row_work ));
+}
+
+static int R_TriangleKind( void )
+{
+	if( d_pdrawspans == R_PolysetFillSpans8 )
+		return SOLID;
+	if( vid.is2d ) // these also know the alpha of the 2D color
+		return IN_ORDER;
+	if( d_pdrawspans == R_PolysetDrawSpansTextureBlended )
+		return TEXTURE_BLENDED;
+	if( d_pdrawspans == R_PolysetDrawSpansBlended )
+		return BLENDED;
+	if( d_pdrawspans == R_PolysetDrawSpansTextureAdditive )
+		return TEXTURE_ADDED;
+	if( d_pdrawspans == R_PolysetDrawSpansAdditive )
+		return ADDED;
+	if( d_pdrawspans == R_PolysetDrawSpansGlow )
+		return GLOW;
+	return IN_ORDER;
 }
 
 static inline corner_t R_Corner( const finalvert_t *v )
@@ -3335,8 +3573,6 @@ R_DrawTriangle
 */
 void R_DrawTriangle( void )
 {
-	xash_picture_needed();
-
 	const finalvert_t *a = aliastriangleparms.a, *b = aliastriangleparms.b, *c = aliastriangleparms.c;
 	const int         area = ( b->su - a->su ) * ( c->sv - a->sv ) - ( c->su - a->su ) * ( b->sv - a->sv );
 
@@ -3351,14 +3587,19 @@ void R_DrawTriangle( void )
 	if( first >= end || left >= right )
 		return; // between the pixel centres
 
-	const skin_t skin = { r_affinetridesc.pskin, r_affinetridesc.skinwidth, r_affinetridesc.skinheight };
+	const int    kind = R_TriangleKind();
+	const skin_t skin = { r_affinetridesc.pskin, r_affinetridesc.skinwidth, r_affinetridesc.skinheight, kind,
+		kind == BLENDED ? vid.alpha : 0, kind == SOLID ? 0 : vid.color };
 
-	if( d_pdrawspans != R_PolysetFillSpans8 ) // blended with what is there: in order, on this core
+	if( kind == BLENDED && !skin.alpha )
+		return;
+	if( kind == IN_ORDER ) // on this core, on top of what is there
 	{
 		static spanpackage_t spans[DPS_MAXSPANS];
 		const corner_t       corner[3] = { R_Corner( a ), R_Corner( b ), R_Corner( c ) };
 
 		R_FinishTriangles();
+		xash_picture_needed();
 		spanpackage_t *span = R_WalkTriangle( corner, corner + 1, corner + 2, &skin, first, end, spans );
 
 		if( span == spans )
@@ -3372,26 +3613,27 @@ void R_DrawTriangle( void )
 		return;
 	}
 
-	const skin_t *last = &triangle_skins[skin_count - 1];
+	const skin_t *last = &batch->skins[batch->skin_count - 1];
 
-	if( !skin_count || last->pixels != skin.pixels || last->width != skin.width || last->height != skin.height )
+	if( !batch->skin_count || last->pixels != skin.pixels || last->width != skin.width || last->height != skin.height ||
+		last->kind != skin.kind || last->alpha != skin.alpha || last->color != skin.color )
 	{
-		if( skin_count == MAX_SKINS )
+		if( batch->skin_count == MAX_SKINS )
 			R_FinishTriangles();
-		triangle_skins[skin_count++] = skin;
+		batch->skins[batch->skin_count++] = skin;
 	}
 
-	const int i = triangle_count++, work = area / 512 + 40; // the setup takes as long as 40 pixels
+	const int i = batch->count++, work = area / 512 + 40; // the setup takes as long as 40 pixels
 
-	triangles[i].corner[0] = R_Corner( a );
-	triangles[i].corner[1] = R_Corner( b );
-	triangles[i].corner[2] = R_Corner( c );
-	triangles[i].skin = skin_count - 1;
-	triangle_rows[i].first = first;
-	triangle_rows[i].end = end;
-	row_work[( first + end ) >> 4] += work;
-	triangle_work += work;
-	if( triangle_count == MAX_TRIANGLES )
+	batch->triangles[i].corner[0] = R_Corner( a );
+	batch->triangles[i].corner[1] = R_Corner( b );
+	batch->triangles[i].corner[2] = R_Corner( c );
+	batch->triangles[i].skin = batch->skin_count - 1;
+	batch->rows[i].first = first;
+	batch->rows[i].end = end;
+	batch->row_work[( first + end ) >> 4] += work;
+	batch->work += work;
+	if( batch->count == MAX_TRIANGLES )
 		R_FinishTriangles();
 }
 
@@ -3410,7 +3652,6 @@ def move_hot_code_to_iram(source, output):
     signatures = {
         "r_scan.c": (
             "static void D_DrawSpans16Job( const span_job_t *job )",
-            "static void D_DrawZSpansJob( const span_job_t *job )",
             "void D_DrawZSpans( espan_t *pspan )",
         ),
         "r_polyse.c": ("void R_PolysetFillSpans8( spanpackage_t *pspanpackage )",),
@@ -3499,9 +3740,12 @@ def main():
         parallel_studio_vertices(output)
         forget_decals(root / "ref/soft", output)
         fast_skybox(output)
+        keep_view_for_sky(output)
+        finish_before_screenshot(output)
         wide_span_steps(root / "ref/soft", output)
         centred_dither(output)
         parallel_world_spans(output)
+        depth_while_scanning(output)
         share_hole_spans(output)
         fast_screen_fade(root / "ref/soft", output)
         float_sincos(root, output)

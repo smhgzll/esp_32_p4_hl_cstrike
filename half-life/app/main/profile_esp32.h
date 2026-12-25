@@ -7,13 +7,29 @@ int xash_surface_cache_must_shrink(void);  // platform_esp32.c; models or textur
 // Runs fn over [0, count) on both cores, `chunk` items at a time (game task only).
 typedef void (*xash_range_fn)(void *context, int begin, int end);
 void xash_parallel_for(xash_range_fn fn, void *context, int count, int chunk);
+// The same for work that neither reads nor writes the picture: on this core alone while core 1 has pieces to do.
+void xash_parallel_beside(xash_range_fn fn, void *context, int count, int chunk);
+// A piece of work for core 1, while the game task goes on. It starts when all pieces before `after` are done:
+// xash_joined for one that needs nothing, xash_next_piece() for one that draws over all the others.
+void xash_later(xash_range_fn fn, void *context, int begin, int end, unsigned after);
+unsigned xash_next_piece(void);
+void xash_wait_pieces(unsigned before);  // helps until all pieces before this one are done
+extern int xash_pending;                 // game task only, as all of these
+extern int xash_serial;                  // for comparison: pieces are done at once
+extern unsigned xash_joined;             // changes when all pieces are done: what they used is free again
+void xash_finish_pieces(void);
+static inline void xash_work_needed(void) { if (xash_pending) xash_finish_pieces(); }
 // dst[x] = major[src[x] >> 8] | minor[src[x] & 255] for each row; strides in pixels.
 void xash_convert_screen(uint16_t *dst, int dst_stride, const uint16_t *src, int src_stride,
                          int width, int height, const uint16_t *major, const uint16_t *minor);
 // The conversion of a game's frame goes on beside the next one. Before `src` is written again:
 extern int xash_converting;  // game task only
 void xash_finish_conversion(void);
-static inline void xash_picture_needed(void) { if (xash_converting) xash_finish_conversion(); }
+static inline void xash_picture_needed(void)
+{
+    if (xash_converting) xash_finish_conversion();
+    xash_work_needed();
+}
 
 #ifdef LAKESHARK_XASH_DIAGNOSTICS
 #include <stddef.h>

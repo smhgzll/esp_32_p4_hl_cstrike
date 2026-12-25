@@ -4,6 +4,7 @@
 #include "vid_common.h"
 #include "display.h"
 #include "driver/uart.h"
+#include "esp_attr.h"
 #include "esp_log.h"
 #include "esp_memory_utils.h"
 #include "esp_timer.h"
@@ -230,9 +231,18 @@ void xash_profile_sample(enum xash_phase phase, int64_t elapsed)
 // and a core-1 worker pull chunks of [0, count) from one counter, so whichever
 // core is free takes more. The P4's L1 data cache is shared by both cores, so
 // no cache maintenance is needed. Only the game task calls xash_parallel_for.
+//
+// The game task can also leave pieces of work behind (xash_later) and go on. Core 1 takes them in their order;
+// the game task takes some itself only where it has to wait for them.
 static TaskHandle_t par_worker;
 static SemaphoreHandle_t par_done;
 static bool par_unavailable;
+enum { PIECES = 1024 };  // between two joins
+static EXT_RAM_BSS_ATTR struct { xash_range_fn fn; void *context; short begin, end; unsigned after; } pieces[PIECES];
+// Counted without end, modulo 2^32. In internal RAM for the atomic exchanges.
+static DRAM_ATTR struct { atomic_uint added, taken, done; atomic_int asleep, posted; } line;
+int xash_pending, xash_serial;
+unsigned xash_joined;
 static struct {
     xash_range_fn fn;
     void *context;
@@ -247,6 +257,45 @@ static void par_chunks(void)
         const int end = par_job.count - begin < par_job.chunk ? par_job.count : begin + par_job.chunk;
         par_job.fn(par_job.context, begin, end);
     }
+}
+
+static bool pieces_done(unsigned before)
+{
+    return (int)(atomic_load(&line.done) - before) >= 0;
+}
+
+static void take_pieces(unsigned before)
+{
+    for (;;) {
+        unsigned i = atomic_load(&line.taken);
+        if (i == atomic_load(&line.added) || (int)(i - before) >= 0) return;
+        const typeof(pieces[0]) piece = pieces[i % PIECES];
+        if (!atomic_compare_exchange_weak(&line.taken, &i, i + 1)) continue;
+        // Pieces start in their order, so only the one on the other core can still be missing.
+        while (!pieces_done(piece.after)) {}
+        piece.fn(piece.context, piece.begin, piece.end);
+        atomic_fetch_add(&line.done, 1);
+    }
+}
+
+unsigned xash_next_piece(void)
+{
+    return atomic_load(&line.added);
+}
+
+void xash_wait_pieces(unsigned before)
+{
+    if (!xash_pending || pieces_done(before)) return;
+    take_pieces(before);
+    while (!pieces_done(before)) {}
+}
+
+void xash_finish_pieces(void)
+{
+    const unsigned all = atomic_load(&line.added);
+    xash_wait_pieces(all);
+    xash_pending = 0;
+    xash_joined = all;
 }
 
 #ifdef LAKESHARK_XASH_TDISPLAY
@@ -268,7 +317,11 @@ static void par_task(void *context)
 {
     (void)context;
     for (;;) {
-        ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+        atomic_store(&line.asleep, 1);
+        if (atomic_load(&line.taken) == atomic_load(&line.added)) ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+        atomic_store(&line.asleep, 0);
+        take_pieces(atomic_load(&line.added));
+        if (!atomic_exchange(&line.posted, 0)) continue;
 #ifdef LAKESHARK_XASH_TDISPLAY
         if (!par_job.fn) td_poll();
         else
@@ -278,12 +331,8 @@ static void par_task(void *context)
     }
 }
 
-void xash_parallel_for(xash_range_fn fn, void *context, int count, int chunk)
+static bool par_start(void)
 {
-#ifdef LAKESHARK_XASH_TDISPLAY
-    td_finish_poll();
-#endif
-    xash_picture_needed();  // one job at a time
     if (!par_worker && !par_unavailable) {
         par_done = xSemaphoreCreateBinary();
         if (!par_done ||
@@ -299,7 +348,50 @@ void xash_parallel_for(xash_range_fn fn, void *context, int count, int chunk)
             par_unavailable = true;
         }
     }
-    if (!par_worker || count <= chunk) {
+    return par_worker != NULL;
+}
+
+static void par_post(void)
+{
+    atomic_store(&line.posted, 1);
+    xTaskNotifyGive(par_worker);
+}
+
+void xash_later(xash_range_fn fn, void *context, int begin, int end, unsigned after)
+{
+#ifdef LAKESHARK_XASH_TDISPLAY
+    td_finish_poll();
+#endif
+    if (!par_start() || xash_serial) {
+        xash_work_needed();
+        fn(context, begin, end);
+        // As if it had been in the line.
+        atomic_fetch_add(&line.taken, 1);
+        atomic_fetch_add(&line.done, 1);
+        xash_joined = atomic_fetch_add(&line.added, 1) + 1;
+        return;
+    }
+    const unsigned i = atomic_load(&line.added);
+    if (i - xash_joined == PIECES) xash_finish_pieces();
+    pieces[i % PIECES] = (typeof(pieces[0])){fn, context, begin, end, after};
+    xash_pending = 1;
+    atomic_store(&line.added, i + 1);
+    if (atomic_exchange(&line.asleep, 0)) xTaskNotifyGive(par_worker);
+}
+
+void xash_parallel_beside(xash_range_fn fn, void *context, int count, int chunk)
+{
+    if (xash_pending && !pieces_done(xash_next_piece())) fn(context, 0, count);
+    else xash_parallel_for(fn, context, count, chunk);
+}
+
+void xash_parallel_for(xash_range_fn fn, void *context, int count, int chunk)
+{
+#ifdef LAKESHARK_XASH_TDISPLAY
+    td_finish_poll();
+#endif
+    xash_picture_needed();  // one job at a time
+    if (!par_start() || count <= chunk) {
         fn(context, 0, count);
         return;
     }
@@ -308,7 +400,7 @@ void xash_parallel_for(xash_range_fn fn, void *context, int count, int chunk)
     par_job.count = count;
     par_job.chunk = chunk;
     atomic_store(&par_job.next, 0);
-    xTaskNotifyGive(par_worker);
+    par_post();
     par_chunks();
     // The worker always signals once per job, even when it found no chunks left.
     xSemaphoreTake(par_done, portMAX_DELAY);
@@ -388,13 +480,10 @@ void xash_convert_screen(uint16_t *dst, int dst_stride, const uint16_t *src, int
     convert_job.width = width;
 #ifdef LAKESHARK_XASH_LCD7B
     if (cls.state == ca_active && active_frame_logged && par_worker) {
-        par_job.fn = convert_rows;
-        par_job.context = NULL;
-        par_job.count = height;
-        par_job.chunk = 8;
-        atomic_store(&par_job.next, 0);
+        const unsigned drawn = xash_next_piece();
+        for (int row = 0; row < height; row += 16)
+            xash_later(convert_rows, NULL, row, row + 16 < height ? row + 16 : height, drawn);
         xash_converting = 1;
-        xTaskNotifyGive(par_worker);
         return;  // and SW_UnlockBuffer leaves the frame to xash_finish_conversion
     }
 #endif
@@ -408,8 +497,7 @@ void xash_finish_conversion(void)
 {
     if (!xash_converting) return;
     xash_converting = 0;
-    par_chunks();
-    xSemaphoreTake(par_done, portMAX_DELAY);
+    xash_finish_pieces();
     show_frame();
 }
 
@@ -709,7 +797,8 @@ qboolean SW_CreateBuffer(int width, int height, uint *stride, uint *bpp, uint *r
 
 void *SW_LockBuffer(void)
 {
-    xash_picture_needed();
+    // What is still being drawn goes before the conversion in the line.
+    if (xash_converting) xash_finish_conversion();
     pixels = game_display_buffer();
     return pixels;
 }
@@ -750,7 +839,7 @@ static void show_frame(void)
     if (cls.state == ca_active && par_worker && !polling_touch) {
         par_job.fn = NULL;
         polling_touch = true;
-        xTaskNotifyGive(par_worker);
+        par_post();
     }
 #endif
     XASH_PROFILE(PROFILE_DISPLAY, presented = game_display_present());
