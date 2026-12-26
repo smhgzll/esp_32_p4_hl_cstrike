@@ -3733,6 +3733,249 @@ void R_DrawTriangle( void )
     })
 
 
+def indexed_skins(output):
+    """Keep the skins of models as they are in the file: bytes with a palette.
+
+    That is half the memory, and one table has the palette in all 32 lights, so a pixel costs one byte and one look into
+    that table instead of a colour, its components and three tables. A skin that is made smaller gets the nearest colours
+    of its own palette, which differ from the average less than the 16 bits of a pixel do.
+    """
+    header = output / "r_local.h"
+    adapt(header, header, {
+        "\tpixel_t        *palette;    // set when pixels are bytes: their colours\n":
+            "\tpixel_t        *palette;    // set when pixels are bytes: their colours\n"
+            "\tpixel_t        *lit;        // a skin's palette in each light, if there was memory for it\n",
+        "\tvoid        *pskin;\n": "\tvoid        *pskin;\n\tconst pixel_t *palette;    // set when the skin is bytes\n"
+            "\timage_t     *image;\n",
+        "void R_DropTexture( int texnum );": "void R_DropTexture( int texnum );\nconst pixel_t *R_LitSkin( image_t *tex );\n"
+            "qboolean R_DropLitSkins( void );",
+    })
+    image = output / "r_image.c"
+    adapt(image, image, {
+        "\tr_affinetridesc.skinwidth = image->width;\n\tr_affinetridesc.skinheight = image->height;\n":
+            "\tR_SetSkin( image, image->alpha_pixels && r_affinetridesc.pskin == image->alpha_pixels );\n",
+        "/*\n=================\nGL_Bind\n=================\n*/\n": """static void R_SetSkin( image_t *image, qboolean alpha )
+{
+	r_affinetridesc.image = image;
+	r_affinetridesc.pskin = alpha ? image->alpha_pixels : image->pixels[0];
+	r_affinetridesc.palette = NULL;
+	if( image->palette )
+	{
+		r_affinetridesc.pskin = image->pixels[0];
+		r_affinetridesc.palette = alpha ? image->alpha_pixels : image->palette;
+	}
+	r_affinetridesc.skinwidth = image->width;
+	r_affinetridesc.skinheight = image->height;
+}
+
+/*
+=================
+GL_Bind
+=================
+*/
+""",
+        "\t\ttex->palette = NULL;\n": "\t\ttex->palette = tex->alpha_pixels = NULL;\n",
+        "\tif( tex->palette )\n\t{\n\t\tMem_Free( tex->palette );": "\tfree( tex->lit );\n\ttex->lit = NULL;\n"
+            "\tif( tex->palette )\n\t{\n\t\tMem_Free( tex->palette );",
+        "static qboolean GL_UploadTextureWithPalette( image_t *tex, rgbdata_t *pic, const byte *palette )\n{\n": """\
+static byte R_NearestColor( const byte *palette, const byte *color, int except )
+{
+	int least = INT_MAX, nearest = 0;
+
+	for( int i = 0; i < 256; i++, palette += 4 )
+	{
+		const int r = palette[0] - color[0], g = palette[1] - color[1], b = palette[2] - color[2];
+		const int away = r * r + g * g + b * b;
+
+		if( away < least && i != except )
+			least = away, nearest = i;
+	}
+	return nearest;
+}
+
+// data: bytes, or averaged RGBA pixels
+static void R_UploadSkin( image_t *tex, const rgbdata_t *pic, const byte *palette, const byte *data, qboolean averaged )
+{
+	const int      count = tex->width * tex->height;
+	const qboolean alpha = FBitSet( tex->flags, TF_HAS_ALPHA ) != 0;
+	const int      colors = alpha ? 512 : 256;
+	int            hole = -1;
+
+	tex->size = colors * sizeof( pixel_t ) + count;
+	tex->numMips = 1;
+	tex->palette = Mem_Malloc( r_temppool, tex->size );
+
+	byte *pixels = (byte *)( tex->palette + colors );
+
+	tex->pixels[0] = (pixel_t *)pixels;
+	for( int i = 0; i < 256; i++ )
+	{
+		const byte *rgba = palette + i * 4;
+
+		tex->palette[i] = GL_PackSoftwarePixel( rgba[0], rgba[1], rgba[2] );
+		if( !alpha )
+			continue;
+		tex->palette[256 + i] = tex->palette[i] >> 3 | ( rgba[3] * 8 / 256 ) << 13;
+		if( rgba[3] >= 128 )
+			continue;
+		hole = i;
+		if( !sw_noalphabrushes.value && FBitSet( pic->flags, IMAGE_ONEBIT_ALPHA ))
+			tex->palette[i] = TRANSPARENT_COLOR;
+	}
+	if( alpha )
+		tex->alpha_pixels = tex->palette + 256;
+	if( !averaged )
+	{
+		memcpy( pixels, data, count );
+		return;
+	}
+
+	// Most colors come again and again.
+	static struct { word key; byte nearest, known; } found[4096];
+
+	memset( found, 0, sizeof( found ));
+	for( int i = 0; i < count; i++, data += 4 )
+	{
+		if( hole >= 0 && data[3] < 128 )
+		{
+			pixels[i] = hole;
+			continue;
+		}
+
+		const word     key = ( data[0] >> 3 ) << 11 | ( data[1] >> 2 ) << 5 | data[2] >> 3;
+		const unsigned k = ( key * 40503u >> 4 ) % ARRAYSIZE( found );
+
+		if( !found[k].known || found[k].key != key )
+		{
+			found[k].key = key;
+			found[k].known = true;
+			found[k].nearest = R_NearestColor( palette, data, hole );
+		}
+		pixels[i] = found[k].nearest;
+	}
+}
+
+// 32 rows of 256 colors, one for each light, or NULL without memory.
+const pixel_t *R_LitSkin( image_t *tex )
+{
+	static int failed;
+
+	if( tex->lit || !tex->palette || failed == tr.framecount )
+		return tex->lit;
+	tex->lit = xash_spare_buffer( 32 * 256 * sizeof( pixel_t ));
+	if( !tex->lit )
+	{
+		failed = tr.framecount; // ask again in the next view
+		return NULL;
+	}
+	for( int i = 0; i < 32 * 256; i++ )
+	{
+		const pixel_t color = tex->palette[i & 255];
+
+		tex->lit[i] = color == TRANSPARENT_COLOR ? color : R_LightPixel( color, i );
+		if( tex->lit[i] == TRANSPARENT_COLOR && color != TRANSPARENT_COLOR )
+			tex->lit[i] ^= 1;
+	}
+	return tex->lit;
+}
+
+qboolean R_DropLitSkins( void )
+{
+	qboolean any = false;
+
+	R_FinishTriangles();
+	xash_work_needed();
+	for( uint i = 0; i < r_numImages; i++ )
+	{
+		any |= r_images[i].lit != NULL;
+		free( r_images[i].lit );
+		r_images[i].lit = NULL;
+	}
+	return any;
+}
+
+static qboolean GL_UploadTextureWithPalette( image_t *tex, rgbdata_t *pic, const byte *palette )
+{
+	const byte *const colors = palette;
+""",
+        "\tconst qboolean boundAlpha = tex->alpha_pixels && r_affinetridesc.pskin == tex->alpha_pixels;\n":
+            "\tconst qboolean boundAlpha = tex->alpha_pixels && ( r_affinetridesc.pskin == tex->alpha_pixels ||\n"
+            "\t\tr_affinetridesc.palette == tex->alpha_pixels );\n",
+        """		r_affinetridesc.pskin = boundAlpha && tex->alpha_pixels ? tex->alpha_pixels : tex->pixels[0];
+		r_affinetridesc.skinwidth = tex->width;
+		r_affinetridesc.skinheight = tex->height;
+""": "\t\tR_SetSkin( tex, boundAlpha && tex->alpha_pixels );\n",
+        "\t// mips will be auto-generated if desired\n\tfor( uint j = 0; j < mipCount; j++ )":
+            "\tif( colors )\n\t\tR_UploadSkin( tex, pic, colors, data, !palette );\n"
+            "\t// mips will be auto-generated if desired\n\telse for( uint j = 0; j < mipCount; j++ )",
+    })
+    draw = output / "r_draw.c"
+    adapt(draw, draw, {
+        "if( !pic->pixels[0] || s1 >= s2 || t1 >= t2 )": "if( !pic->pixels[0] || pic->palette || s1 >= s2 || t1 >= t2 )",
+    })
+    blit = output / "r_glblit.c"
+    adapt(blit, blit, {
+        "qboolean R_DropSpareDepth( void )\n{\n\tif( !d_pzspare )\n\t\treturn false;\n":
+            "qboolean R_DropSpareDepth( void )\n{\n\tconst qboolean any = R_DropLitSkins();\n\n"
+            "\tif( !d_pzspare )\n\t\treturn any;\n",
+    })
+    poly = output / "r_polyse.c"
+    adapt(poly, poly, {
+        "\tconst pixel_t *pixels;\n\tint           width, height;\n\tbyte          kind, alpha;\n":
+            "\tconst void    *pixels;           // bytes if there is a palette\n\tconst pixel_t *palette, *lit;    // lit: in each light\n"
+            "\tint           width, height;\n\tbyte          kind, alpha;\n",
+        "\tdo\n\t{\n\t\tif(( zi >> 16 ) >= *z )\n\t\t{\n\t\t\tconst int texel = ( t >> 16 ) * width + ( s >> 16 );\n": """\
+	if( skin->lit )
+	{
+		const byte    *bytes = skin->pixels;
+		const pixel_t *lit = skin->lit;
+
+		do
+		{
+			if(( zi >> 16 ) >= *z )
+			{
+				const int texel = ( t >> 16 ) * width + ( s >> 16 );
+
+				if( !texels || (unsigned)texel < texels )
+				{
+					const pixel_t color = lit[( light & 0x1F00 ) | bytes[texel]];
+
+					if( color != TRANSPARENT_COLOR )
+					{
+						*dest = color;
+						*z = zi >> 16;
+					}
+				}
+			}
+			dest++, z++;
+			s += sstep, t += tstep;
+			light += lstep, zi += zistep;
+		}
+		while( --count );
+		return;
+	}
+
+	do
+	{
+		if(( zi >> 16 ) >= *z )
+		{
+			const int texel = ( t >> 16 ) * width + ( s >> 16 );
+""",
+        "\t\t\t\tconst pixel_t src = pixels[texel];\n":
+            "\t\t\t\tconst pixel_t src = skin->palette ? skin->palette[((const byte *)pixels )[texel]] : pixels[texel];\n",
+        "\t\tpixel_t src = pixels[texel];\n":
+            "\t\tpixel_t src = skin->palette ? skin->palette[((const byte *)pixels )[texel]] : pixels[texel];\n",
+        "\tconst skin_t skin = { r_affinetridesc.pskin, r_affinetridesc.skinwidth,":
+            "\tconst skin_t skin = { r_affinetridesc.pskin, r_affinetridesc.palette,\n"
+            "\t\tkind == SOLID && r_affinetridesc.palette ? R_LitSkin( r_affinetridesc.image ) : NULL, r_affinetridesc.skinwidth,",
+        "if( !batch->skin_count || last->pixels != skin.pixels ||":
+            "if( !batch->skin_count || last->pixels != skin.pixels || last->palette != skin.palette || last->lit != skin.lit ||",
+        "\t\tconst corner_t       corner[3] = { R_Corner( a ), R_Corner( b ), R_Corner( c ) };\n":
+            "\t\tconst corner_t       corner[3] = { R_Corner( a ), R_Corner( b ), R_Corner( c ) };\n\n"
+            "\t\tif( skin.palette )\n\t\t\treturn; // these functions do not know bytes\n",
+    })
+
+
 def move_hot_code_to_iram(source, output):
     signatures = {
         "r_scan.c": (
@@ -3844,6 +4087,7 @@ def main():
         if args.low_memory >= 3:
             textures_on_demand(output)
             resizable_screen(output)
+            indexed_skins(output)
         compact_resample = compact_texture_resampling(root / "ref/common/ref_image.c", output / "ref_image.c")
     for directory in (root / "ref/soft", root / "ref/common"):
         sources = sorted(directory.glob("*.c"))

@@ -262,10 +262,13 @@ with four team mates, standing at the start and looking the same way each time:
 |---|---|---|---|---|
 | Before (90243d4) | 57.0 ms | 39.2 ms | 32.2 ms | 22.4 ms |
 | A line of pieces (35990fe) | 52.5 ms | 36.2 ms | 31.1 ms | 21.0 ms |
-| Two pictures overlap | **47.1 ms (21 FPS)** | **33.1 ms (30 FPS)** | **27.7 ms (36 FPS)** | **19.5 ms (51 FPS)** |
+| Two pictures overlap (9b1fd3e) | 47.0 ms | 33.0 ms | 27.7 ms | 19.5 ms |
+| Skins of models as bytes with a palette | **46.1 ms (22 FPS)** | **32.4 ms (31 FPS)** | **27.5 ms (36 FPS)** | **19.7 ms (51 FPS)** |
 
-- The last row comes from a build that also recorded who waits for whom. The same sources without that were built but not
-  measured or flashed.
+- Skins of models are stored as one byte per texel with 256 colours of their own, and a table of lit colours replaces the
+  lookups per pixel. That is 2 % on `de_airstrip` and nothing measurable on `de_dust2`: the time goes into waiting for
+  texels and depths, not into arithmetic. It stays because of the memory: 0.2 MB more free PSRAM on `de_airstrip`, 0.4 MB
+  on `de_dust2`. Against the averaged texels, a skin made smaller is off by 1.4 to 3.0 of 255 (root mean square).
 - The message of commit 35990fe says 28.1 and 18.9 ms for `de_dust2`. That is wrong: the view had turned between the runs.
 - What it took: a second depth buffer, so that the walls of the next picture are found while the models of the last one are
   still drawn (given back when memory runs out); see-through HUD pictures and the HUD's triangles in the line, because one
@@ -277,16 +280,15 @@ with four team mates, standing at the start and looking the same way each time:
 Checked in the simulator with a view that turns in every frame and a second core that is slow at random moments: every
 picture is the same as one drawn on one core (`c1a0`, `crossfire`, `c2a5`, `boot_camp`, `c1a1a`). A version with a fault
 put in on purpose is noticed. Menus, HUD and scoreboard of Counter-Strike look right. The memory-checked build and joining
-a map again were run for the second depth buffer, but not yet for the HUD change after it.
+a map again ran without a fault, also for the version with skins as bytes; with those, drawing with and without the table
+of lit colours gives the same picture. `cs_havana`, a map with little memory, with seven changes of the picture size and
+the menu opened in between: no fault, at least 2.3 MB PSRAM free.
 
 **Open, in this order:**
 
-1. Finish the checks of the overlap: `rejoin.sh` and `twoways.sh` with the memory-checked build, a map with little memory
-   (`cs_havana`), a change of the picture size in play. Flash the build without the measuring code: the board has one with
-   it, which works the same.
-2. Less work per frame. On `de_airstrip`, all on one core: triangles of models 21 %, walls 16 %, conversion to the
+1. Less work per frame. On `de_airstrip`, all on one core: triangles of models 21 %, walls 16 %, conversion to the
    panel's colours 7 % (vector instructions could do that), HUD 6 %. A visible player costs bones for four blended poses.
-3. Not tried on the board: touch, a hub, switching the board off between saving and loading, a full server, the Steam
+2. Not tried on the board: touch, a hub, switching the board off between saving and loading, a full server, the Steam
    broker.
 
 Needs the board, a card with your own game files, a keyboard and a mouse. Save the present firmware first (see the
