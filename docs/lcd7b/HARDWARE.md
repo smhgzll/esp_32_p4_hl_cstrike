@@ -41,7 +41,8 @@ On-chip supplies: channel 3 gives the DSI interface 2.5 V, channel 4 the card an
 |---|---|---|
 | Card writes of several sectors hang ([esp-idf #19361](https://github.com/espressif/esp-idf/issues/19361)) | writes one sector at a time, about 210 KB/s; reads are not affected | [board] |
 | Card and Wi-Fi share one controller | one lock around both, and the controller is never shut down | [board] |
-| Behind a USB 2.0 hub, ESP-IDF refuses keyboards and mice | runs the USB port at full speed, where every hub works as a USB 1.1 hub | [open] |
+| Behind a USB 2.0 hub, ESP-IDF refuses keyboards and mice | runs the USB port at full speed, where every hub works as a USB 1.1 hub | [board] |
+| ESP-IDF resets the port of a hub before a device just plugged in is ready; the device then stays off | waits 150 ms first | [board], for devices attached at the start |
 | The panel scales only in steps of 1/16 | picture sizes that fit exactly; the rest is black border | [source] |
 | Silicon v3.x encodes vector instructions differently from v1.x | builds for v3.x only and uses no code made for v1.x | [source] |
 | No battery clock | starts the clock at the newest saved game | [source] |

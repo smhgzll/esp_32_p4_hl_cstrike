@@ -37,20 +37,44 @@ static QueueHandle_t events, connections;
 static atomic_int motion_x, motion_y;
 static atomic_bool overflowed;
 
+#if CONFIG_USB_HOST_HUBS_SUPPORTED
+#include "ext_hub.h"
+#include "ext_port.h"
+/* ESP-IDF 5.5 resets the port of a hub as soon as something touches the contacts (its IDF-10071). A keyboard plugged in
+   while the game runs then doesn't answer, and the port stays off until it is plugged in again. USB 2.0, 7.1.7.3 asks
+   for 100 ms of a steady connection first. */
+#define HUB_PORT_SETTLE_MS 150
+esp_err_t __real_ext_hub_request(ext_port_hdl_t port, ext_port_parent_request_data_t *data, void *arg);
+esp_err_t __wrap_ext_hub_request(ext_port_hdl_t port, ext_port_parent_request_data_t *data, void *arg)
+{
+    if (data && data->type == EXT_PORT_PARENT_REQ_CONTROL && data->control.req == USB_B_REQUEST_HUB_SET_PORT_FEATURE
+        && data->control.feature == USB_FEATURE_PORT_RESET) vTaskDelay(pdMS_TO_TICKS(HUB_PORT_SETTLE_MS));
+    return __real_ext_hub_request(port, data, arg);
+}
+#endif
+
 #if CONFIG_USB_INPUT_FORCE_FULL_SPEED
 #include "hal/usb_dwc_hal.h"
 #include "hal/usb_dwc_ll.h"
+#include "hcd.h"
+/* The register takes the setting only in host mode, which the controller enters some milliseconds after the driver
+   has asked for it: too late for usb_dwc_hal_init. The speed is agreed on during the reset of the port, so it is set
+   before each one; that covers the driver's own reset of the controller after a disconnection as well. */
+static usb_dwc_dev_t *controller;
 void __real_usb_dwc_hal_init(usb_dwc_hal_context_t *hal, int port_id);
 void __wrap_usb_dwc_hal_init(usb_dwc_hal_context_t *hal, int port_id)
 {
     __real_usb_dwc_hal_init(hal, port_id);
-    usb_dwc_ll_hcfg_set_fsls_supp_only(hal->dev);
+    controller = hal->dev;
 }
-void __real_usb_dwc_hal_core_soft_reset(usb_dwc_hal_context_t *hal);
-void __wrap_usb_dwc_hal_core_soft_reset(usb_dwc_hal_context_t *hal)
+esp_err_t __real_hcd_port_command(hcd_port_handle_t port, hcd_port_cmd_t command);
+esp_err_t __wrap_hcd_port_command(hcd_port_handle_t port, hcd_port_cmd_t command)
 {
-    __real_usb_dwc_hal_core_soft_reset(hal);
-    usb_dwc_ll_hcfg_set_fsls_supp_only(hal->dev);
+    if (controller && command == HCD_PORT_CMD_RESET) {
+        usb_dwc_ll_hcfg_set_fsls_supp_only(controller);
+        if (!controller->hcfg_reg.fslssupp) ESP_LOGW(TAG, "full speed not set: devices behind a hub won't work");
+    }
+    return __real_hcd_port_command(port, command);
 }
 #endif
 

@@ -311,12 +311,15 @@ forbade the mouse, and the mouse stayed off afterwards. In the simulator, with a
 refusal is shown in a box, the touch controls appear once the mouse is off, the mouse then does nothing in the game but
 still works in the menu, and it comes back on the way to another server.
 
+A hub works since 26 December: a keyboard on the second hub of a chain and a mouse on the first, both found at the start.
+Before that, the setting for full speed was written while the USB controller was not yet a host, and got lost.
+
 **Open, in this order:**
 
 1. Less work per frame. Both cores are nearly full and the rest is spread out, so each step brings about 1 %: triangles of
    a few pixels, the network's send path, bones of distant players.
-2. Not tried on the board: touch, a hub, switching the board off between saving and loading, a full server, the Steam
-   broker.
+2. Not tried on the board: touch, plugging devices into a hub during a game, switching the board off between saving and
+   loading, a full server, the Steam broker.
 
 Needs the board, a card with your own game files, a keyboard and a mouse. Save the present firmware first (see the
 [guide](README.md#build)). Do the steps in this order and stop at the first one that fails; keep the serial log.
