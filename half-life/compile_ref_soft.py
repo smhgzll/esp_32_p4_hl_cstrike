@@ -4212,6 +4212,33 @@ def exchange_pictures(output):
     adapt(path, path, {"extern pixel_t      *d_viewbuffer;\n": "extern pixel_t      *d_viewbuffer;\nextern qboolean     r_view_covers;\n"})
 
 
+def walls_in_parts(output):
+    """Keep the second core busy while the edges of the walls are scanned.
+
+    A view with more spans than the list held made the game wait for everything drawn so far. The list has twice the room,
+    and when the second core has nothing left, the walls found so far go to it before the scan is over.
+    """
+    path = output / "r_local.h"
+    adapt(path, path, {"#define MAXSPANS         6000": "#define MAXSPANS         12000"})
+    path = output / "r_scan.c"
+    adapt(path, path, {"static span_job_t span_jobs[512]; // a ring": "static span_job_t span_jobs[1024]; // a ring"})
+    path = output / "r_edge.c"
+    adapt(path, path, {
+        "\tspan_p = free_span;\n": "\tspan_p = free_span;\n\n\tespan_t *sent = span_p; // the walls before this one have been queued\n",
+        "\t\t\tspan_p = basespan_p;\n\t\t}\n": """			span_p = sent = basespan_p;
+		}
+		else if( !alphaspans && span_p - sent >= WALL_PART && !sw_drawflat.value && xash_line_short( ))
+		{
+			D_DrawSurfaces();
+			for( surf_t *s = &surfaces[1]; s < surface_p; s++ )
+				s->spans = NULL;
+			sent = span_p;
+		}
+""",
+        "void R_ScanEdges( void )\n{\n": "#ifndef WALL_PART\n#define WALL_PART ( RI.vrect.height * 4 ) // spans; a wall in two parts is prepared twice\n#endif\nvoid R_ScanEdges( void )\n{\n",
+    })
+
+
 def move_hot_code_to_iram(source, output):
     signatures = {
         "r_scan.c": (
@@ -4326,6 +4353,7 @@ def main():
             indexed_skins(output)
             panel_colors(output)
             exchange_pictures(output)
+            walls_in_parts(output)
         compact_resample = compact_texture_resampling(root / "ref/common/ref_image.c", output / "ref_image.c")
     for directory in (root / "ref/soft", root / "ref/common"):
         sources = sorted(directory.glob("*.c"))

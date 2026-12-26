@@ -355,6 +355,11 @@ unsigned xash_next_piece(void)
     return atomic_load(&line.added);
 }
 
+int xash_line_short(void)
+{
+    return par_worker && !xash_serial && atomic_load(&line.added) - atomic_load(&line.taken) <= 1;
+}
+
 void xash_wait_pieces(unsigned before)
 {
     if (!xash_pending || pieces_done(before)) return;

@@ -265,7 +265,8 @@ with four team mates, standing at the start and looking the same way each time:
 | Two pictures overlap (9b1fd3e) | 47.0 ms | 33.0 ms | 27.7 ms | 19.5 ms |
 | Skins of models as bytes with a palette | 46.1 ms | 32.4 ms | 27.5 ms | 19.7 ms |
 | Drawn in the panel's own colors | 46.0 ms | 32.4 ms | 25.8 ms | 19.5 ms |
-| Drawn on the display's own frame | **44.2 ms (23 FPS)** | **31.5 ms (32 FPS)** | **24.3 ms (41 FPS)** | **19.0 ms (53 FPS)** |
+| Drawn on the display's own frame | 44.2 ms | 31.5 ms | 24.3 ms | 19.0 ms |
+| Walls handed over while the edges are scanned | **41.4 ms (24 FPS)** | **30.9 ms (32 FPS)** | **23.8 ms (42 FPS)** | **19.0 ms (53 FPS)** |
 
 - Skins of models are stored as one byte per texel with 256 colours of their own, and a table of lit colours replaces the
   lookups per pixel. That is 2 % on `de_airstrip` and nothing measurable on `de_dust2`: the time goes into waiting for

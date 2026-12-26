@@ -14,6 +14,7 @@ void xash_parallel_beside(xash_range_fn fn, void *context, int count, int chunk)
 void xash_later(xash_range_fn fn, void *context, int begin, int end, unsigned after);
 unsigned xash_next_piece(void);
 void xash_wait_pieces(unsigned before);  // helps until all pieces before this one are done
+int xash_line_short(void);               // core 1 has nothing to do, or soon
 extern int xash_pending;                 // game task only, as all of these
 extern int xash_serial;                  // for comparison: pieces are done at once
 extern unsigned xash_joined;             // changes when all pieces are done: what they used is free again
