@@ -1193,6 +1193,18 @@ idf_component_register(SRCS ${board_sources} "platform_esp32.c" "path_esp32.c" $
     PRIV_REQUIRES esp_timer esp_psram lwip esp_lcd esp_mm esp_driver_i2c esp_driver_ppa esp_driver_ledc esp_driver_gpio
                   esp_driver_uart nvs_flash waveshare_p4_sd app_update ${board_requires} ${audio_requirements} ${native_requires}
     LDFRAGMENTS "memory.lf")
+# The chip's ROM has an older miniz, and the linker would take its functions (see check_rom_symbols.py).
+set(rom_names MD5Final MD5Update mz_adler32 mz_free tdefl_compress tdefl_compress_buffer tdefl_compress_mem_to_heap
+    tdefl_compress_mem_to_mem tdefl_compress_mem_to_output tdefl_get_adler32 tdefl_get_prev_return_status tdefl_init
+    tdefl_write_image_to_png_file_in_memory tdefl_write_image_to_png_file_in_memory_ex tinfl_decompress
+    tinfl_decompress_mem_to_callback tinfl_decompress_mem_to_heap tinfl_decompress_mem_to_mem)
+list(TRANSFORM rom_names REPLACE "(.+)" "\\1=xash_\\1")
+target_compile_definitions(${COMPONENT_LIB} PRIVATE ${rom_names})
+idf_build_get_property(idf_path IDF_PATH)
+idf_build_get_property(idf_target IDF_TARGET)
+file(GLOB rom_scripts "${idf_path}/components/esp_rom/${idf_target}/ld/*.ld")
+add_custom_command(TARGET ${COMPONENT_LIB} POST_BUILD COMMAND python3 "${CMAKE_CURRENT_LIST_DIR}/../../check_rom_symbols.py"
+    "${CMAKE_NM}" "$<TARGET_FILE:${COMPONENT_LIB}>" ${rom_scripts} VERBATIM)
 # The upstream engine and filesystem are separate shared objects with private globals.
 set(fs_definitions)
 foreach(symbol FI FS_LoadGameInfo FS_LoadFile FS_LoadDirectFile FS_FindLibrary

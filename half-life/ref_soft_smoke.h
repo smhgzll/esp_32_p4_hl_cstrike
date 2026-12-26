@@ -11,11 +11,11 @@ enum { SMOKE_STEP = 4, SMOKE_PUFFS = 64, SMOKE_BANDS = 8, SMOKE_NODES = 1024 / S
 
 typedef struct
 {
-	const byte *pixels; // a texel is its alpha
+	const pixel_t *pixels; // their alpha is in the upper three bits, the color is the same everywhere
 	short      width, height;
 	int        left, top, right, bottom; // on the picture, can be far outside
 	int        depth;
-	int        alpha; // 0 to 256
+	int        alpha; // of one of the seven steps of a texel, 0 to 4680 of SMOKE_WHOLE
 	int        grey;  // of SMOKE_WHOLE
 } puff_t;
 
@@ -58,7 +58,7 @@ static void R_SmokeNodes( const cloud_t *c, smoke_node_t *nodes, int first, int 
 			near = Q_max( near, around[k] );
 		}
 		nodes[i].depth[0] = far;
-		nodes[i].depth[1] = near;
+		nodes[i].depth[1] = near - far > far >> 4 ? near : far; // else it is one surface
 		nodes[i].clear[0] = nodes[i].clear[1] = SMOKE_WHOLE - 1;
 		nodes[i].grey[0] = nodes[i].grey[1] = 0;
 	}
@@ -68,7 +68,7 @@ static void R_SmokeNodes( const cloud_t *c, smoke_node_t *nodes, int first, int 
 		if( y < puff->top || y >= puff->bottom )
 			continue;
 
-		const byte *row = puff->pixels + ( y - puff->top ) * puff->height / ( puff->bottom - puff->top ) * puff->width;
+		const pixel_t *row = puff->pixels + ( y - puff->top ) * puff->height / ( puff->bottom - puff->top ) * puff->width;
 		const int  step = ( puff->width << 16 ) / ( puff->right - puff->left );
 		const int  from = Q_max( first, puff->left > 0 ? ( puff->left + SMOKE_STEP - 1 ) / SMOKE_STEP : 0 );
 		const int  to = Q_min( last, ( puff->right - 1 ) / SMOKE_STEP );
@@ -76,18 +76,25 @@ static void R_SmokeNodes( const cloud_t *c, smoke_node_t *nodes, int first, int 
 
 		for( int i = from; i <= to; i++, s += step * SMOKE_STEP )
 		{
-			const int alpha = row[s >> 16] * puff->alpha >> 1; // of SMOKE_WHOLE
+			const int alpha = ( row[s >> 16] >> 13 ) * puff->alpha; // of SMOKE_WHOLE
 
 			if( !alpha || puff->depth < nodes[i].depth[0] )
 				continue;
 			nodes[i].clear[0] -= nodes[i].clear[0] * alpha >> 15;
 			nodes[i].grey[0] += ( puff->grey - nodes[i].grey[0] ) * alpha >> 15;
-			if( puff->depth < nodes[i].depth[1] )
+			if( puff->depth < nodes[i].depth[1] || nodes[i].depth[0] == nodes[i].depth[1] )
 				continue;
 			nodes[i].clear[1] -= nodes[i].clear[1] * alpha >> 15;
 			nodes[i].grey[1] += ( puff->grey - nodes[i].grey[1] ) * alpha >> 15;
 		}
 	}
+
+	for( int i = first; i <= last; i++ )
+		if( nodes[i].depth[0] == nodes[i].depth[1] )
+		{
+			nodes[i].clear[1] = nodes[i].clear[0];
+			nodes[i].grey[1] = nodes[i].grey[0];
+		}
 }
 
 static inline pixel_t R_MixSmoke( pixel_t color, int clear, int grey, int dither )
@@ -198,6 +205,29 @@ void R_FinishSmoke( void )
 	cloud->count = 0;
 }
 
+// The last picture that was looked at. GL_ReleaseUploadedPixels forgets it.
+const pixel_t *smoke_checked;
+static float  smoke_grey; // negative: no smoke
+
+static void R_CheckSmoke( const image_t *image )
+{
+	int least = 15, most = 0;
+
+	smoke_checked = image->alpha_pixels;
+	smoke_grey = -1.0f;
+	for( int i = 0; i < image->width * image->height; i++ )
+	{
+		const int texel = image->alpha_pixels[i], red = texel >> 9 & 15, green = texel >> 5 & 15, blue = texel & 15;
+
+		if( !( texel >> 13 ))
+			continue;
+		least = Q_min( least, Q_min( red, Q_min( green, blue )));
+		most = Q_max( most, Q_max( red, Q_max( green, blue )));
+	}
+	if( most - least <= 1 && most > 0 )
+		smoke_grey = ( least + most ) / 30.0f;
+}
+
 // Takes a sprite if it is a large puff of grey smoke that faces the view. Then it is not drawn by itself.
 static qboolean R_AddSmoke( const mspriteframe_t *frame, const vec3_t org, float scale, const color24 *tint, qboolean added )
 {
@@ -208,16 +238,12 @@ static qboolean R_AddSmoke( const mspriteframe_t *frame, const vec3_t org, float
 
 	const image_t *image = R_UseTexture( frame->gl_texturenum );
 
-	if( !image->palette || !image->alpha_pixels )
+	if( image->palette || !image->alpha_pixels )
 		return false;
-	// A grey ramp of one color, where the number of a color is its alpha: SPR_INDEXALPHA
-	for( int i = 0; i < 256; i += 51 )
-	{
-		const pixel_t color = image->alpha_pixels[i];
-
-		if( color >> 13 != i >> 5 || abs((int)( color >> 9 & 15 ) - (int)( color & 15 )) > 1 )
-			return false;
-	}
+	if( smoke_checked != image->alpha_pixels )
+		R_CheckSmoke( image );
+	if( smoke_grey < 0 )
+		return false;
 
 	vec3_t      point;
 	finalvert_t corner[2];
@@ -231,7 +257,10 @@ static qboolean R_AddSmoke( const mspriteframe_t *frame, const vec3_t org, float
 
 	if(( corner[0].flags | corner[1].flags ) & ALIAS_Z_CLIP )
 		return true; // behind the eye
-	if( corner[1].u - corner[0].u < SMOKE_STEP * 8 || corner[1].v - corner[0].v < SMOKE_STEP * 8 )
+	// Small ones cost little. But a small one between large ones must not end the cloud.
+	const int width = corner[1].u - corner[0].u, height = corner[1].v - corner[0].v;
+
+	if( Q_min( width, height ) < ( cloud->count ? 2 : SMOKE_STEP * 4 ))
 		return false;
 	if( corner[0].flags & corner[1].flags )
 		return true; // outside the view
@@ -246,10 +275,10 @@ static qboolean R_AddSmoke( const mspriteframe_t *frame, const vec3_t org, float
 		cloud->bottom = RI.aliasvrect.y;
 	}
 
-	const float grey = ( least + most ) * ( 0.5f / 256.0f );
+	const float grey = ( least + most ) * ( 0.5f / 256.0f ) * smoke_grey;
 	puff_t      *puff = &cloud->puffs[cloud->count++];
 
-	puff->pixels = (const byte *)image->pixels[0];
+	puff->pixels = image->alpha_pixels;
 	puff->width = image->width;
 	puff->height = image->height;
 	puff->left = corner[0].u;
@@ -257,7 +286,7 @@ static qboolean R_AddSmoke( const mspriteframe_t *frame, const vec3_t org, float
 	puff->right = corner[1].u;
 	puff->bottom = corner[1].v;
 	puff->depth = corner[0].zi >> 16;
-	puff->alpha = 256 * tr.blend * ( added ? grey : 1.0f );
+	puff->alpha = 4680 * tr.blend * ( added ? grey : 1.0f );
 	puff->grey = ( added ? 0.996f : grey ) * SMOKE_WHOLE;
 	cloud->left = Q_min( cloud->left, Q_max( puff->left, RI.aliasvrect.x ));
 	cloud->top = Q_min( cloud->top, Q_max( puff->top, RI.aliasvrect.y ));

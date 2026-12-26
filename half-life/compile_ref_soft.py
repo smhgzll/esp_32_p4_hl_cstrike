@@ -4536,7 +4536,7 @@ def smoke_at_once(source_dir, output):
     path.write_text(text[:start] + "\textern void R_FinishSmoke( void );\n" + part + text[end:], encoding="utf-8")
     path = output / "r_image.c"
     adapt(path, path, {
-        "\tR_FinishTriangles(); // they may use it\n": "\textern void R_FinishSmoke( void );\n\n\tR_FinishSmoke();\n\tR_FinishTriangles(); // they may use it\n",
+        "\tR_FinishTriangles(); // they may use it\n": "\textern void R_FinishSmoke( void );\n\textern const pixel_t *smoke_checked;\n\n\tR_FinishSmoke();\n\tsmoke_checked = NULL;\n\tR_FinishTriangles(); // they may use it\n",
     })
 
 

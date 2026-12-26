@@ -314,8 +314,8 @@ still works in the menu, and it comes back on the way to another server.
 A hub works since 26 December: a keyboard on the second hub of a chain and a mouse on the first, both found at the start.
 Before that, the setting for full speed was written while the USB controller was not yet a host, and got lost.
 
-After the user had played (26 December), four complaints. All four were changed and checked in the simulator only; the
-board was not connected, so there is no frame time for them yet:
+After the user had played (26 December), four complaints. All four were changed, checked in the simulator and are on the
+board:
 
 - **Weapons.** Every weapon held in the right hand is the left-handed model mirrored, and the software renderer did not
   turn the winding of its triangles: one saw the inside, dark and with holes, worst on the FAMAS and the Galil. Now each
@@ -324,8 +324,10 @@ board was not connected, so there is no frame time for them yet:
 - **Dark players.** The world is a third brighter, as in GoldSrc. Players get at least 70 % light (`p4_playerlight`) and a
   tint: terrorists orange, counter-terrorists blue (`p4_teamcolors`). Both are in Options, Board.
 - **Smoke.** The puffs of a smoke grenade were many large see-through pictures on top of each other. They are now
-  collected into one cloud, calculated at every fourth pixel and mixed with the picture once (`ref_soft_smoke.h`). It looks
-  the same from outside and inside and hides a player as before.
+  collected into one cloud, calculated at every fourth pixel and mixed with the picture once (`ref_soft_smoke.h`). It is
+  about as dense as before, without the green steps between the puffs, and hides a player as before. The first version
+  never ran: it asked for a picture with a palette, and the puff has none. The comparison in the simulator had shown the
+  same old drawing twice; the measurement on the board gave it away.
 - **Crosshair.** Options, Crosshair (Counter-Strike only): shape, colour, thickness, length, gap, outline, with a preview.
   The client's own crosshair came out gray, since triangles in 2D have no colour here; white quads are now filled
   rectangles, which the dots of the radar use too (no moving teammate was pictured on it).
@@ -333,14 +335,27 @@ board was not connected, so there is no frame time for them yet:
 The memory-checked build ran the smoke, the crosshair, joining a map three times, `c1a0` and `c2a5` without a fault. The
 pictures drawn in the line of pieces and at once are the same (`c1a0`, `crossfire`, `c2a5`, `boot_camp`; `c1a2` differed
 once in 72 pixels of a fading HUD number and was the same in two repeats), also with the view that turns in every frame.
+All of this was repeated with the smoke that really runs, and `c1a2` was the same too.
+
+Smoke on the board, `de_dust2`, alone, one grenade, same place and direction (`cache/board-tools/bsmoke.sh`), mean frame
+time in ms over 50 or 60 frames. 16.6 ms is the limit of 60 FPS:
+
+| | 400x240 before | 400x240 now | 256x150 before | 256x150 now |
+|---|---|---|---|---|
+| no smoke | 22.4 | 22.6 | 16.6 | 16.6 |
+| cloud ahead | 34.1 | 24.7 | 20.0 | 17.6 |
+| inside the cloud | 85.1 | 38.6 | 39.5 | 22.0 |
+
+While measuring, the board restarted when it joined a server with no mouse connected. The linker had taken the unpacker for
+PNG pictures from the chip's ROM, an older version with a larger state, which wrote past the engine's. The touch buttons are
+PNG pictures, so every start of the touch controls was at risk. The engine now uses its own, and the build fails if a
+function of the engine has the name of one in the ROM (`half-life/check_rom_symbols.py`).
 
 **Open, in this order:**
 
-1. On the board: the frame rate inside and in front of smoke before and after the change (`cache/board-tools/smoke.sh`
-   does the same steps in the simulator), and `de_dust2` and `de_airstrip` without smoke, which should not be slower.
-2. Less work per frame. Both cores are nearly full and the rest is spread out, so each step brings about 1 %: triangles of
+1. Less work per frame. Both cores are nearly full and the rest is spread out, so each step brings about 1 %: triangles of
    a few pixels, the network's send path, bones of distant players.
-3. Not tried on the board: touch, plugging devices into a hub during a game, switching the board off between saving and
+2. Not tried on the board: touch, plugging devices into a hub during a game, switching the board off between saving and
    loading, a full server, the Steam broker.
 
 Needs the board, a card with your own game files, a keyboard and a mouse. Save the present firmware first (see the
