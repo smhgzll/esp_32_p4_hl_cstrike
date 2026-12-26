@@ -64,9 +64,9 @@ if(NOT CMAKE_SCRIPT_MODE_FILE)
         "\t\timg.size.w = EngFuncs::PIC_Width( img.hImage ) * 4;\n\t\timg.size.h = EngFuncs::PIC_Height( img.hImage ) * 4;\n\n\t\ts_SteamBackground")
     if("$ENV{LAKESHARK_XASH_LCD7B}" STREQUAL "ON")
         menu_adapt("menus/Configuration.cpp" "class CMenuOptions: public CMenuFramework"
-            "void UI_WiFi_Menu( void );\nvoid UI_Board_Menu( void );\n\nclass CMenuOptions: public CMenuFramework")
+            "void UI_WiFi_Menu( void );\nvoid UI_Board_Menu( void );\nvoid UI_Crosshair_Menu( void );\n\nclass CMenuOptions: public CMenuFramework")
         menu_adapt("menus/Configuration.cpp" "AddButton( L( \"Update\" ), L( \"Check for updates\" ),\n\t\tPC_UPDATE, msgBox.MakeOpenEvent(), QMF_NOTIFY );"
-            "AddButton( L( \"Wi-Fi\" ), L( \"Join a wireless network\" ),\n\t\tstatic_cast<EDefaultBtns>( -1 ), UI_WiFi_Menu, QMF_NOTIFY );\n\tAddButton( L( \"Board\" ), L( \"Backlight, speaker, touch and keyboard\" ),\n\t\tstatic_cast<EDefaultBtns>( -1 ), UI_Board_Menu, QMF_NOTIFY );")
+            "if( !stricmp( gMenu.m_gameinfo.gamefolder, \"cstrike\" ))\n\t\tAddButton( L( \"Crosshair\" ), L( \"Shape, color and size of the crosshair\" ),\n\t\t\tstatic_cast<EDefaultBtns>( -1 ), UI_Crosshair_Menu, QMF_NOTIFY );\n\tAddButton( L( \"Wi-Fi\" ), L( \"Join a wireless network\" ),\n\t\tstatic_cast<EDefaultBtns>( -1 ), UI_WiFi_Menu, QMF_NOTIFY );\n\tAddButton( L( \"Board\" ), L( \"Backlight, speaker, keyboard and players\" ),\n\t\tstatic_cast<EDefaultBtns>( -1 ), UI_Board_Menu, QMF_NOTIFY );")
         # The two games by name; there is no browser for the web site.
         menu_adapt("menus/CustomGame.cpp" "\tgo2url = AddButton( L( \"Visit web site\" ), nullptr, PC_VISIT_WEB_SITE, MenuCb( &CMenuCustomGame::Go2Site ) );\n\tAddButton( L( \"Done\" ), nullptr, PC_DONE, VoidCb( &CMenuCustomGame::Hide ) );"
             "\tAddButton( L( \"Done\" ), nullptr, PC_DONE, VoidCb( &CMenuCustomGame::Hide ) );\n\tgo2url = AddButton( L( \"Visit web site\" ), nullptr, PC_VISIT_WEB_SITE, MenuCb( &CMenuCustomGame::Go2Site ) );\n\tgo2url->Hide();")
@@ -158,7 +158,8 @@ if(NOT CMAKE_SCRIPT_MODE_FILE)
             "menu_internetgames->askPassword.Show();\n\t\t\tmenu_internetgames->askPassword.SetCursorToItem( menu_internetgames->password );")
         # 40 is meant for a screen of 768 lines, here it can be a quarter of the picture.
         menu_adapt("controls/Field.cpp" "ScreenHeight - m_scSize.h - 40 )" "ScreenHeight - m_scSize.h - 40 * uiStatic.scaleY )")
-        list(APPEND sources "${CMAKE_CURRENT_LIST_DIR}/lcd7b_wifi.cpp" "${CMAKE_CURRENT_LIST_DIR}/lcd7b_board.cpp")
+        list(APPEND sources "${CMAKE_CURRENT_LIST_DIR}/lcd7b_wifi.cpp" "${CMAKE_CURRENT_LIST_DIR}/lcd7b_board.cpp"
+            "${CMAKE_CURRENT_LIST_DIR}/lcd7b_crosshair.cpp")
     endif()
 endif()
 if("$ENV{LAKESHARK_XASH_LCD7B}" STREQUAL "ON")

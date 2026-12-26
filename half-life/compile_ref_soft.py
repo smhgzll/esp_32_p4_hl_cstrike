@@ -1105,7 +1105,7 @@ void GAME_EXPORT TriVertex3f( float x, float y, float z )
 	R_SubmitTriVertex( x, y, z, NULL );
 }
 
-enum { STUDIO_PROJECTION_SLOTS = 512 };
+enum { STUDIO_PROJECTION_SLOTS = 1024 };
 static struct
 {
 	unsigned int epoch, index;
@@ -1157,6 +1157,8 @@ void R_EmitStudioVertex( const float *xyz, unsigned int index )
             "studiohdr_t *ptexturehdr, int index )\n{\n\tmstudiotexture_t *ptexture = NULL;\n\tint numtextures;\n",
         "void R_StudioDrawPoints( void )\n{":
             "void R_StudioDrawPoints( void )\n{\n\tR_BeginStudioProjection();",
+        # loader.mdl has 1038 corners, garg.mdl 1198 normals
+        "\t#define MAXSTUDIOVERTS 1024": "\t#define MAXSTUDIOVERTS 1280",
         "TriTexCoord2f( ptricmds[2] * s, ptricmds[3] * t );\n\t\t\tTriVertex3fv( g_studio.verts[ptricmds[0]] );":
             "TriTexCoord2f( ptricmds[2] * s, ptricmds[3] * t );\n\t\t\tR_EmitStudioVertex( g_studio.verts[ptricmds[0]], ptricmds[0] );",
     })
@@ -1899,11 +1901,28 @@ def defer_studio_attributes(output):
     adapt(header, header, {
         "void R_EmitStudioVertex( const float *xyz, unsigned int index );":
             """void R_EmitStudioVertex( const float *xyz, unsigned int index );
+extern qboolean r_mirrored; // the model drawn now is a mirror image: its front has the other winding
 void R_BeginStudioDeferredMesh( void ( *resolve )( const short *cmd ));
 void R_DrawDeferredRun( const vec3_t *verts, const short *cmd, int count );""",
     })
     tri = output / "r_triapi.c"
+    # The software renderer never got pglFrontFace( GL_CW ): of a weapon that is mirrored for the right hand it drew
+    # the inside. FAMAS and Galil, which have no inside faces near the eye, were hardly there.
     adapt(tri, tri, {
+        "static void R_SubmitTriVertex( float x, float y, float z, const finalvert_t *projected )\n{":
+            """qboolean r_mirrored;
+
+static void R_RenderMirrored( finalvert_t *fv1, finalvert_t *fv2, finalvert_t *fv3 )
+{
+	R_RenderTriangle( fv1, fv3, fv2 );
+}
+
+static void R_SubmitTriVertex( float x, float y, float z, const finalvert_t *projected )
+{""",
+        "\t\trender = R_RenderTriangle2D;\n\t}": """\t\trender = R_RenderTriangle2D;
+	}
+	else if( r_mirrored )
+		render = R_RenderMirrored;""",
         "\tR_SubmitTriVertex( 0, 0, 0, &studio_projection[slot].vertex );\n}":
             """\tR_SubmitTriVertex( 0, 0, 0, &studio_projection[slot].vertex );
 }
@@ -1937,6 +1956,12 @@ static void R_ResolveStudioVertex( int slot )
 
 static void R_RenderStudioTriangle( int a, int b, int c )
 {
+	if( r_mirrored )
+	{
+		const int keep = b;
+		b = c;
+		c = keep;
+	}
 	const finalvert_t *fa = triv_pos[a], *fb = triv_pos[b], *fc = triv_pos[c];
 
 	if( fa->flags & fb->flags & fc->flags )
@@ -2140,6 +2165,15 @@ static void R_StudioSetColorBegin( short *ptricmds, vec3_t *pstudionorms )
 		VectorScale( g_studio.lightcolor, value, g_studio.lightvalues[index] );
 		pending_light[index] = -1;
 	}""",
+        "\tpvertbone = ((byte *)m_pStudioHeader + m_pSubModel->vertinfoindex );": """	pvertbone = ((byte *)m_pStudioHeader + m_pSubModel->vertinfoindex );
+	{
+		// The client or the engine mirrors a weapon in its bones; ask them, the client changes its mind for knives.
+		vec3_t             cross;
+		const matrix3x4    *bone = &g_studio.bonestransform[m_pSubModel->numverts ? pvertbone[0] : 0];
+		CrossProduct(( *bone )[0], ( *bone )[1], cross );
+		r_mirrored = DotProduct( cross, ( *bone )[2] ) < 0.0f;
+	}""",
+        "\t\ttr.blend = oldblend;\n\t}\n}": "\t\ttr.blend = oldblend;\n\t}\n\tr_mirrored = false;\n}",
         "\t// fill in sortedmesh info": """	// Clear the eager meshes too, including chrome and weighted models.
 		if( j == 0 ) normal_bones = pnormbone;
 		memset( pending_light + k, -1, pmesh[j].numnorms * sizeof( pending_light[0] ));
@@ -4313,6 +4347,199 @@ static void R_SmallerSkins( byte *from, int width, int height )
     })
 
 
+def clearer_light(output):
+    """Light the world and its models as the OpenGL renderer does without gl_overbright, and make players easier to see.
+
+    The software renderer left out the factor 2^(1/lightgamma), so everything was a quarter darker, and it looked up the
+    gamma of a light at three times its value, which bent only the darkest third.
+    """
+    path = output / "r_local.h"
+    adapt(path, path, {
+        "const pixel_t *R_LitSkin( image_t *tex );\n": "const pixel_t *R_LitSkin( image_t *tex );\n"
+            "#define LIGHT_SCALE 338 // of 256: 2^(1/2.5), GL_BuildLightmaps' lightscale\n",
+    })
+    path = output / "r_surf.c"
+    adapt(path, path, {
+        """		if( blocklights[i] < 65280 )
+			t = LightToTexGamma( blocklights[i] >> 6 ) << 6;
+		else
+			t = (int)blocklights[i];
+""": """		// the sum of three colors, 256 times
+		t = Q_min( Q_min( blocklights[i], 255 * 3 * 256 ) * LIGHT_SCALE >> 8, 255 * 3 * 256 );
+		t = LightToTexGamma( t / 192 ) * 192;
+""",
+    })
+    path = output / "r_studio.c"
+    adapt(path, path, {
+        "\t\tstudio_light_table[i] = LightToTexGamma( i ) / 1023.0f;":
+            "\t\tstudio_light_table[i] = LightToTexGamma( Q_min( i * LIGHT_SCALE >> 8, 1023 )) / 1023.0f;",
+        "static void pfnStudioDynamicLight( cl_entity_t *ent, alight_t *plight )\n{\n": """// A player in the shadow is a black shape on a picture this small. Give all of them at least so much light, more of it from
+// the front than from the back, and the weapon in the hand half of that.
+static void R_LightPlayer( const cl_entity_t *ent, alight_t *plight )
+{
+	int least = xash_player_light * 255 / 100;
+
+	if( ent == tr.viewent )
+		least /= 2;
+	else if( !ent->player )
+		return;
+	if( !least )
+		return;
+
+	const int total = Q_max( plight->ambientlight + plight->shadelight, least );
+
+	plight->ambientlight = Q_max( plight->ambientlight, Q_min( total * 2 / 5, least ));
+	plight->shadelight = total - plight->ambientlight;
+}
+
+static void pfnStudioDynamicLight( cl_entity_t *ent, alight_t *plight )
+{
+""",
+        "g_studio.lightspot, g_studio.lightvec ) );\n}": "g_studio.lightspot, g_studio.lightvec ) );\n\tif( ent && plight )\n\t\tR_LightPlayer( ent, plight );\n}",
+    })
+    path = output / "r_image.c"
+    adapt(path, path, {
+        "// 32 rows of 256 colors, one for each light, or NULL without memory.\n": """// The team that wears a skin of Counter-Strike: 1 terrorists, 2 counter-terrorists, 0 for all other pictures.
+static int R_SkinTeam( const char *name )
+{
+	static const char *const models[] = { "terror/", "leet/", "arctic/", "guerilla/", "militia/",
+		"urban/", "gsg9/", "sas/", "gign/", "spetsnaz/", "vip/" };
+
+	if( Q_strnicmp( name, "#models/player/", 15 ))
+		return 0;
+	for( uint i = 0; i < ARRAYSIZE( models ); i++ )
+	{
+		if( !Q_strnicmp( name + 15, models[i], Q_strlen( models[i] )))
+			return i < 5 ? 1 : 2;
+	}
+	return 0;
+}
+
+// A part of the team's color, brighter where the skin is brighter.
+static pixel_t R_TeamColor( pixel_t color, int team )
+{
+	static const byte teams[2][3] = {{ 31, 26, 8 }, { 9, 30, 31 }}; // orange and blue, in 5, 6 and 5 bits
+	const int r = color >> 11, g = color >> 5 & 63, b = color & 31;
+	const int bright = 10 + ( r * 2 + g * 2 + b ) / 7; // of 41
+
+	return ( r * 5 + teams[team - 1][0] * bright * 3 / 41 ) / 8 << 11 |
+		( g * 5 + teams[team - 1][1] * bright * 3 / 41 ) / 8 << 5 | ( b * 5 + teams[team - 1][2] * bright * 3 / 41 ) / 8;
+}
+
+// 32 rows of 256 colors, one for each light, or NULL without memory.
+""",
+        "\tstatic int failed;\n\n\tif( tex->lit": """	static int failed, tinted;
+
+	if( tinted != xash_team_colors )
+	{
+		tinted = xash_team_colors;
+		R_DropLitSkins();
+	}
+	if( tex->lit""",
+        "\tfor( int i = 0; i < 32 * 256; i++ )\n\t{\n\t\tconst pixel_t color = tex->palette[i & 255];\n": """	const int team = tinted ? R_SkinTeam( tex->name ) : 0;
+
+	for( int i = 0; i < 32 * 256; i++ )
+	{
+		pixel_t color = tex->palette[i & 255];
+
+		if( team && color != TRANSPARENT_COLOR )
+			color = R_TeamColor( color, team );
+""",
+    })
+
+
+def white_quads_as_fills(output):
+    """The triangles of 2D pictures have a brightness, no color: the client's own crosshair and the dots of the radar,
+    quads of the white texture, came out gray. They are filled rectangles, which have a color and cost less."""
+    path = output / "r_image.c"
+    adapt(path, path, {
+        "\timage = R_UseTexture( texnum );\n\n\tif( vid.rendermode == kRenderNormal )\n":
+            "\timage = R_UseTexture( texnum );\n\tr_white_bound = texnum == tr.whiteTexture;\n\n\tif( vid.rendermode == kRenderNormal )\n",
+        "void GAME_EXPORT GL_Bind( int tmu, unsigned int texnum )\n":
+            "qboolean r_white_bound;\n\nvoid GAME_EXPORT GL_Bind( int tmu, unsigned int texnum )\n",
+    })
+    path = output / "r_triapi.c"
+    adapt(path, path, {
+        "void GAME_EXPORT TriBegin( int mode1 )\n{\n": """extern qboolean r_white_bound;	// GL_Bind
+static struct { qboolean active; int count; float x0, y0, x1, y1; } white_quad;
+
+void GAME_EXPORT TriBegin( int mode1 )
+{
+""",
+        "static void R_SubmitTriVertex( float x, float y, float z, const finalvert_t *projected )\n{\n":
+            """static void R_WhiteQuadVertex( float x, float y )
+{
+	if( !white_quad.count )
+		white_quad.x0 = white_quad.x1 = x, white_quad.y0 = white_quad.y1 = y;
+	white_quad.x0 = Q_min( white_quad.x0, x ), white_quad.x1 = Q_max( white_quad.x1, x );
+	white_quad.y0 = Q_min( white_quad.y0, y ), white_quad.y1 = Q_max( white_quad.y1, y );
+	if( ++white_quad.count < 4 )
+		return;
+	white_quad.count = 0;
+	if( white_quad.x0 < white_quad.x1 && white_quad.y0 < white_quad.y1 )
+	{
+		const int left = Q_rint( white_quad.x0 ), top = Q_rint( white_quad.y0 );
+		const int right = Q_rint( white_quad.x1 ), bottom = Q_rint( white_quad.y1 );
+
+		Draw_Fill( left, top, Q_max( 1, right - left ), Q_max( 1, bottom - top ));
+	}
+}
+
+static void R_SubmitTriVertex( float x, float y, float z, const finalvert_t *projected )
+{
+""",
+        "\t\ty += vid.offset2d[1];\n": """		y += vid.offset2d[1];
+		if( white_quad.active )
+		{
+			R_WhiteQuadVertex( x, y );
+			return;
+		}
+""",
+        "\t// a quad and a convex polygon are fans, a strip of quads is a strip of triangles\n":
+            "\twhite_quad.active = vid.is2d && mode1 == TRI_QUADS && r_white_bound;\n\twhite_quad.count = 0;\n"
+            "\t// a quad and a convex polygon are fans, a strip of quads is a strip of triangles\n",
+    })
+
+
+def smoke_at_once(source_dir, output):
+    """Mix a cloud of smoke with the view once, not once for each of its twenty pictures (ref_soft_smoke.h)."""
+    smoke = Path(__file__).with_name("ref_soft_smoke.h")
+    (output / smoke.name).write_text(smoke.read_text(encoding="utf-8"), encoding="utf-8")
+    adapt(source_dir / "r_sprite.c", output / "r_sprite.c", {
+        "\nvoid R_DrawSpriteModel( cl_entity_t *e )\n{": '\n#include <limits.h>\n#include "ref_soft_smoke.h"\n\nvoid R_DrawSpriteModel( cl_entity_t *e )\n{',
+        "\t// draw the single non-lerped frame\n": """	const int mode = e->curstate.rendermode;
+
+	if( type == SPR_FWD_PARALLEL && psprite->texFormat == SPR_INDEXALPHA &&
+		( mode == kRenderTransAlpha || mode == kRenderTransTexture || mode == kRenderTransAdd ))
+	{
+		const color24 grey = { color[0] * 255.0f, color[1] * 255.0f, color[2] * 255.0f };
+
+		if( R_AddSmoke( frame, origin, scale, &grey, mode == kRenderTransAdd ))
+			return;
+	}
+	R_FinishSmoke();
+
+	// draw the single non-lerped frame
+""",
+    })
+    path = output / "r_main.c"
+    text = path.read_text(encoding="utf-8")
+    start = text.index("\t// then draw translucent entities\n")
+    end = text.index("\t\tgEngfuncs.pfnDrawTransparentTriangles();", start)
+    part = text[start:end]
+    for old, new in (("\t\tcase mod_brush:\n", "\t\tcase mod_brush:\n\t\t\tR_FinishSmoke();\n"),
+                     ("\t\tcase mod_studio:\n", "\t\tcase mod_studio:\n\t\t\tR_FinishSmoke();\n"),
+                     ("\tif( FBitSet( RI.rvp.flags, RF_DRAW_WORLD ))\n", "\tR_FinishSmoke();\n\tif( FBitSet( RI.rvp.flags, RF_DRAW_WORLD ))\n")):
+        if part.count(old) != 1:
+            raise ValueError(f"Unexpected order of see-through entities: {old!r}")
+        part = part.replace(old, new)
+    path.write_text(text[:start] + "\textern void R_FinishSmoke( void );\n" + part + text[end:], encoding="utf-8")
+    path = output / "r_image.c"
+    adapt(path, path, {
+        "\tR_FinishTriangles(); // they may use it\n": "\textern void R_FinishSmoke( void );\n\n\tR_FinishSmoke();\n\tR_FinishTriangles(); // they may use it\n",
+    })
+
+
 def move_hot_code_to_iram(source, output):
     signatures = {
         "r_scan.c": (
@@ -4429,6 +4656,9 @@ def main():
             exchange_pictures(output)
             walls_in_parts(output)
             smaller_skins(output)
+            clearer_light(output)
+            white_quads_as_fills(output)
+            smoke_at_once(root / "ref/soft", output)
         compact_resample = compact_texture_resampling(root / "ref/common/ref_image.c", output / "ref_image.c")
     for directory in (root / "ref/soft", root / "ref/common"):
         sources = sorted(directory.glob("*.c"))
@@ -4443,7 +4673,7 @@ def main():
                     "r_main.c", "r_glblit.c", "r_image.c", "r_edge.c", "r_polyse.c",
                     "r_bsp.c", "r_context.c", "r_triapi.c", "r_studio.c", "r_surf.c", "r_rast.c",
                     "r_scan.c", "r_draw.c", "r_aclip.c", "r_trialias.c", "r_decals.c",
-                }:
+                } or ( source.name == "r_sprite.c" and args.low_memory >= 3 ):
                     source = output / source.name
             elif args.compact and source.name == "ref_image.c":
                 source = compact_resample

@@ -314,11 +314,33 @@ still works in the menu, and it comes back on the way to another server.
 A hub works since 26 December: a keyboard on the second hub of a chain and a mouse on the first, both found at the start.
 Before that, the setting for full speed was written while the USB controller was not yet a host, and got lost.
 
+After the user had played (26 December), four complaints. All four were changed and checked in the simulator only; the
+board was not connected, so there is no frame time for them yet:
+
+- **Weapons.** Every weapon held in the right hand is the left-handed model mirrored, and the software renderer did not
+  turn the winding of its triangles: one saw the inside, dark and with holes, worst on the FAMAS and the Galil. Now each
+  weapon was pictured in the hand, also the shield, the bomb, the knife and the grenades, and is whole. Two lists were too
+  short for the largest models (`loader.mdl`, `garg.mdl`).
+- **Dark players.** The world is a third brighter, as in GoldSrc. Players get at least 70 % light (`p4_playerlight`) and a
+  tint: terrorists orange, counter-terrorists blue (`p4_teamcolors`). Both are in Options, Board.
+- **Smoke.** The puffs of a smoke grenade were many large see-through pictures on top of each other. They are now
+  collected into one cloud, calculated at every fourth pixel and mixed with the picture once (`ref_soft_smoke.h`). It looks
+  the same from outside and inside and hides a player as before.
+- **Crosshair.** Options, Crosshair (Counter-Strike only): shape, colour, thickness, length, gap, outline, with a preview.
+  The client's own crosshair came out gray, since triangles in 2D have no colour here; white quads are now filled
+  rectangles, which the dots of the radar use too (no moving teammate was pictured on it).
+
+The memory-checked build ran the smoke, the crosshair, joining a map three times, `c1a0` and `c2a5` without a fault. The
+pictures drawn in the line of pieces and at once are the same (`c1a0`, `crossfire`, `c2a5`, `boot_camp`; `c1a2` differed
+once in 72 pixels of a fading HUD number and was the same in two repeats), also with the view that turns in every frame.
+
 **Open, in this order:**
 
-1. Less work per frame. Both cores are nearly full and the rest is spread out, so each step brings about 1 %: triangles of
+1. On the board: the frame rate inside and in front of smoke before and after the change (`cache/board-tools/smoke.sh`
+   does the same steps in the simulator), and `de_dust2` and `de_airstrip` without smoke, which should not be slower.
+2. Less work per frame. Both cores are nearly full and the rest is spread out, so each step brings about 1 %: triangles of
    a few pixels, the network's send path, bones of distant players.
-2. Not tried on the board: touch, plugging devices into a hub during a game, switching the board off between saving and
+3. Not tried on the board: touch, plugging devices into a hub during a game, switching the board off between saving and
    loading, a full server, the Steam broker.
 
 Needs the board, a card with your own game files, a keyboard and a mouse. Save the present firmware first (see the

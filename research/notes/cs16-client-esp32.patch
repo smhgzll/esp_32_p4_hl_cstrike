@@ -98,10 +98,20 @@ index 69fdf44..9a7b0c3 100644
  	m_pCvarDebug = CVAR_CREATE( "r_smr_debug", "0", 0 );
  #endif
 diff --git a/cl_dll/ammo.cpp b/cl_dll/ammo.cpp
-index 0dd4503..71e6987 100644
+index 0dd4503..304432a 100644
 --- a/cl_dll/ammo.cpp
 +++ b/cl_dll/ammo.cpp
-@@ -1774,6 +1774,8 @@ void CHudAmmo::CalculateCrosshairSize()
+@@ -1499,6 +1499,9 @@ void CHudAmmo::DrawCrosshairPadding( int _pad, int _x0, int _y0, int _x1, int _y
+ 	float y1 = (float)_y1;
+ 	int alpha = 255;
+ 
++	if( x0 >= x1 || y0 >= y1 )
++		return; // no line, no outline
++
+ 	// float out_top_left[2] = { x0 - pad, y0 - pad };
+ 	// float out_top_right[2] = { x1 + pad, y0 - pad };
+ 	// float out_bottom_right[2] = { x1 + pad, y1 + pad };
+@@ -1774,6 +1777,8 @@ void CHudAmmo::CalculateCrosshairSize()
  			else
  				m_iCrosshairScaleBase = 640;
  		}

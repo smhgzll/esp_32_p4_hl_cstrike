@@ -31,6 +31,8 @@ static CVAR_DEFINE_AUTO(p4_brightness, "80", FCVAR_ARCHIVE, "LCD backlight, 5 to
 static CVAR_DEFINE_AUTO(p4_volume, "60", FCVAR_ARCHIVE, "speaker amplifier volume, 0 to 100 percent");
 static CVAR_DEFINE_AUTO(p4_touch, "2", FCVAR_ARCHIVE, "touch controls in the game: 0 off, 1 on, 2 when no mouse or controller is connected");
 static CVAR_DEFINE_AUTO(p4_keyboard, "us", FCVAR_ARCHIVE, "layout for typing text: us or tr (Turkish Q, typed as plain ASCII)");
+static CVAR_DEFINE_AUTO(p4_playerlight, "70", FCVAR_ARCHIVE, "least light on other players, 0 to 100 percent; the weapon in the hand gets half");
+static CVAR_DEFINE_AUTO(p4_teamcolors, "1", FCVAR_ARCHIVE, "Counter-Strike players wear some orange or blue");
 static CVAR_DEFINE_AUTO(p4_stats, "0", FCVAR_ARCHIVE, "performance overlay: 0 off, 1 frame rate, 2 everything");
 static CVAR_DEFINE_AUTO(p4_statlog, "0", 0, "seconds between copies of the full overlay on the serial console, 0 off");
 
@@ -497,6 +499,8 @@ void xash_input_frame(void)
         volume = xash_audio_volume();
         xash_apply_audio_volume(volume);
     }
+    xash_player_light = bound(0, (int)p4_playerlight.value, 100);
+    xash_team_colors = p4_teamcolors.value != 0;
     // A local server answers within the same frame, so prediction only costs time there.
     static int local = -1;
     if (local != SV_Active()) {
@@ -634,7 +638,7 @@ static void pcprofile_f(void) { xash_pc_profile(Q_atoi(Cmd_Argv(1)) != 0); }
 void lcd7b_register_input(void)
 {
     ui_pal = ls_theme_amber.palette;
-    convar_t *const variables[] = {&p4_brightness, &p4_volume, &p4_touch, &p4_keyboard, &p4_stats, &p4_statlog};
+    convar_t *const variables[] = {&p4_brightness, &p4_volume, &p4_touch, &p4_keyboard, &p4_playerlight, &p4_teamcolors, &p4_stats, &p4_statlog};
     for (size_t i = 0; i < ARRAYSIZE(variables); ++i) Cvar_RegisterVariable(variables[i]);
 #ifdef LAKESHARK_XASH_DIAGNOSTICS
     Cmd_AddRestrictedCommand("p4_capture", capture_f, "send the next frame over the serial console as raw RGB565");

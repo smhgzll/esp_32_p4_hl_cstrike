@@ -1290,7 +1290,8 @@ add_custom_command(OUTPUT "${renderer}/libref_soft_private.a"
             "${xash}" "${renderer}" --private --compact --paged-edicts --low-memory ${xash_low_memory} ${renderer_profile} ${renderer_options}
             --engine-headers "${entity_headers}" --cc "${CMAKE_C_COMPILER}"
             --ar "${CMAKE_AR}" --nm "${CMAKE_NM}" --objcopy "${CMAKE_OBJCOPY}"
-    DEPENDS "${CMAKE_CURRENT_LIST_DIR}/../../compile_ref_soft.py" "${edict_generator}" "profile_esp32.h"
+    DEPENDS "${CMAKE_CURRENT_LIST_DIR}/../../compile_ref_soft.py" "${CMAKE_CURRENT_LIST_DIR}/../../ref_soft_smoke.h"
+            "${edict_generator}" "profile_esp32.h"
             "${entity_headers}/cl_entity.h" "${entity_headers}/r_efx.h"
             "${entity_headers}/com_model.h" ${renderer_sources}
     VERBATIM)

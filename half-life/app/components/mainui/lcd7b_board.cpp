@@ -18,8 +18,8 @@ private:
 	void Cancel();
 	void Preview();
 
-	CMenuSlider brightness, volume;
-	CMenuSpinControl touch, keyboard, overlay;
+	CMenuSlider brightness, volume, playerLight;
+	CMenuSpinControl touch, keyboard, overlay, teamColors;
 	CMenuField broker;
 	float oldBrightness, oldVolume;
 };
@@ -33,6 +33,8 @@ void CMenuBoard::_VidInit()
 	touch.SetCurrentValue( bound( 0, EngFuncs::GetCvarFloat( "p4_touch" ), 2 ));
 	keyboard.SetCurrentValue( !stricmp( EngFuncs::GetCvarString( "p4_keyboard" ), layouts[1] ) ? 1.0f : 0.0f );
 	overlay.SetCurrentValue( bound( 0, EngFuncs::GetCvarFloat( "p4_stats" ), 2 ));
+	playerLight.SetCurrentValue( EngFuncs::GetCvarFloat( "p4_playerlight" ));
+	teamColors.SetCurrentValue( EngFuncs::GetCvarFloat( "p4_teamcolors" ) != 0.0f );
 	broker.SetBuffer( EngFuncs::GetCvarString( "cl_steam_broker_addr" ));
 }
 
@@ -55,6 +57,8 @@ void CMenuBoard::SaveAndPopMenu()
 	EngFuncs::CvarSetValue( "p4_touch", touch.GetCurrentValue( ));
 	EngFuncs::CvarSetString( "p4_keyboard", layouts[(int)keyboard.GetCurrentValue()] );
 	EngFuncs::CvarSetValue( "p4_stats", overlay.GetCurrentValue( ));
+	EngFuncs::CvarSetValue( "p4_playerlight", playerLight.GetCurrentValue( ));
+	EngFuncs::CvarSetValue( "p4_teamcolors", teamColors.GetCurrentValue( ));
 	EngFuncs::CvarSetString( "cl_steam_broker_addr", broker.GetBuffer( ));
 	CMenuFramework::SaveAndPopMenu();
 }
@@ -64,6 +68,8 @@ void CMenuBoard::_Init()
 	static const char *touchNames[] = { L( "Off" ), L( "On" ), L( "Automatic" ) };
 	static const char *layoutNames[] = { L( "English (US)" ), L( "Turkish Q" ) };
 	static const char *overlayNames[] = { L( "Off" ), L( "Frame rate" ), L( "Everything" ) };
+	static const char *colorNames[] = { L( "Off" ), L( "Orange, blue" ) };
+	static CStringArrayModel colorModel( colorNames, V_ARRAYSIZE( colorNames ));
 	static CStringArrayModel touchModel( touchNames, V_ARRAYSIZE( touchNames ));
 	static CStringArrayModel layoutModel( layoutNames, V_ARRAYSIZE( layoutNames ));
 	static CStringArrayModel overlayModel( overlayNames, V_ARRAYSIZE( overlayNames ));
@@ -83,17 +89,23 @@ void CMenuBoard::_Init()
 	keyboard.Setup( &layoutModel );
 	overlay.szName = L( "Performance" );
 	overlay.Setup( &overlayModel );
+	playerLight.szName = L( "Light on players" );
+	playerLight.Setup( 0, 100, 5 );
+	teamColors.szName = L( "Team colors" );
+	teamColors.Setup( &colorModel );
 	broker.szName = L( "Steam broker (PC address)" );
 	broker.bAllowColorstrings = false;
 	broker.iMaxLength = 63;
 
-	CMenuEditable *const items[] = { &brightness, &volume, &touch, &keyboard, &overlay, &broker };
+	CMenuEditable *const items[] = { &brightness, &volume, &touch, &keyboard, &playerLight, &teamColors, &overlay };
 	for( int i = 0; i < (int)V_ARRAYSIZE( items ); i++ )
 	{
-		// the name stands above its control
-		items[i]->SetRect( 400, 130 + i * 106, i < 2 ? 340 : 560, 32 );
+		// two columns, the name above its control
+		items[i]->SetRect( 400 + i % 2 * 300, 130 + i / 2 * 110, 260, 32 );
 		AddItem( *items[i] );
 	}
+	broker.SetRect( 400, 130 + 4 * 110, 560, 32 );
+	AddItem( broker );
 }
 
 ADD_MENU( menu_board, CMenuBoard, UI_Board_Menu );

@@ -17,6 +17,8 @@ void xash_wait_pieces(unsigned before);  // helps until all pieces before this o
 int xash_line_short(void);               // core 1 has nothing to do, or soon
 extern int xash_pending;                 // game task only, as all of these
 extern int xash_serial;                  // for comparison: pieces are done at once
+extern int xash_player_light;            // percent of full light that a player has at least
+extern int xash_team_colors;             // players wear their team's color
 extern unsigned xash_joined;             // changes when all pieces are done: what they used is free again
 void xash_finish_pieces(void);
 // The same with a copy of up to PIECE_DATA bytes that the piece gets as its context.

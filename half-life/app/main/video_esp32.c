@@ -312,6 +312,7 @@ static EXT_RAM_BSS_ATTR char piece_data[PIECES][PIECE_DATA] __attribute__((align
 // Counted without end, modulo 2^32. In internal RAM for the atomic exchanges.
 static DRAM_ATTR struct { atomic_uint added, taken, done; atomic_int asleep, posted; } line;
 int xash_pending, xash_serial;
+int xash_player_light, xash_team_colors;
 unsigned xash_joined, xash_view_end;
 static struct {
     xash_range_fn fn;
@@ -760,6 +761,12 @@ void xash_menu_picture_update(void)
     heap_caps_free(menu_picture.pixels);
     menu_picture.pixels = NULL;
     menu_picture.retry = esp_timer_get_time() + 3000000;
+}
+
+/* For the menu's preview of the crosshair. */
+int xash_game_picture_height(void)
+{
+    return menu_picture.drawing ? menu_picture.game_height : refState.height;
 }
 
 /* Before the menu is drawn, and at the latest before the end of the frame. */

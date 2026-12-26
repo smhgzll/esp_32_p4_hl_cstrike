@@ -109,8 +109,17 @@ The game modules are part of the firmware, so no `modules/` folder is needed.
 | 512x300 | full screen | |
 | 1024x600 | full screen | for pictures; too slow to play |
 
-**Options, Board** has the backlight, speaker volume, touch, keyboard layout (US or Turkish Q), the performance overlay
-and the address of the Steam broker. Settings are saved one second after the last change.
+**Options, Board** has the backlight, speaker volume, touch, keyboard layout (US or Turkish Q), the light on players and
+their team colors, the performance overlay and the address of the Steam broker. Settings are saved one second after the
+last change.
+
+- **Light on players** (`p4_playerlight`, 70): the least light on players, so that they stand out in dark places. 0 is
+  the light of the map alone. Players only, not the monsters of Half-Life.
+- **Team colors** (`p4_teamcolors`, 1): terrorists get an orange tint, counter-terrorists a blue one.
+
+**Options, Crosshair** (Counter-Strike only) changes the shape, color, thickness, length and gap of the crosshair and
+gives it a black outline. The preview has about the size that the crosshair gets in the game. *Original* is the crosshair
+of Counter-Strike itself.
 
 ## Wi-Fi
 
