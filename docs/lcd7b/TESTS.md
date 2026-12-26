@@ -346,10 +346,18 @@ time in ms over 50 or 60 frames. 16.6 ms is the limit of 60 FPS:
 | cloud ahead | 34.1 | 24.7 | 20.0 | 17.6 |
 | inside the cloud | 85.1 | 38.6 | 39.5 | 22.0 |
 
+In play with four team mates the times are as before these changes: `de_dust2` 23.2 and 18.3 ms, `de_airstrip` 40.8 and
+30.0 ms at 400x240 and 256x150.
+
 While measuring, the board restarted when it joined a server with no mouse connected. The linker had taken the unpacker for
 PNG pictures from the chip's ROM, an older version with a larger state, which wrote past the engine's. The touch buttons are
 PNG pictures, so every start of the touch controls was at risk. The engine now uses its own, and the build fails if a
 function of the engine has the name of one in the ROM (`half-life/check_rom_symbols.py`).
+
+The touch buttons of Counter-Strike could not be seen: their pictures belong to the client, not to the game, and were
+not on the card. `tools/sd_card.py` now packs them. Menus had no number buttons outside Android; they appear now when
+touch is on. In the simulator, a team, a class and a rifle were chosen by touch alone. The card in the board does not have
+the pictures yet.
 
 **Open, in this order:**
 

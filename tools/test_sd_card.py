@@ -39,9 +39,13 @@ class Copy(unittest.TestCase):
         for game, names in sd_card.NEEDED.items():
             for name in names | {"config.cfg", "SAVE/a.sav", "dlls/hl.so", "media/logo.avi", "sound/Vox/_Comma.wav"}:
                 write(self.src / game / name, f"{game} {name}".encode() * 50000)
-        self.extras = Path(source.name) / "extras"
+        engine, client, own = (Path(source.name) / name for name in ("engine", "client", "own"))
         for name in ("gfx/a.png", "a.svg", "scripts/b.py", ".git"):
-            write(self.extras / name, b"x")
+            write(engine / name, b"x")
+        for name in ("touch/a.png", "touch/b.cfg", "sound/c.wav"):
+            write(client / name, b"x")
+        write(own / "touch/b.cfg", b"own")
+        self.extras = {"valve": [(engine, None)], "cstrike": [(client, {"touch"}), (own, None)]}
 
     def install(self, games=None, **more):
         with redirect_stdout(io.StringIO()):
@@ -50,7 +54,7 @@ class Copy(unittest.TestCase):
     def test_copy_and_repeat(self):
         write(self.card / "photo.jpg", b"mine")
         write(self.card / "games/valve/maps/my_own.bsp", b"mine")
-        count = len(sd_card.NEEDED["valve"] | sd_card.NEEDED["cstrike"]) + 1 + 2 + 1  # liblist.gam twice, sounds, extras
+        count = len(sd_card.NEEDED["valve"] | sd_card.NEEDED["cstrike"]) + 1 + 2 + 2  # liblist.gam twice, sounds, extras
         self.assertEqual(self.install(), count)
         self.assertEqual(self.install(), 0)
         valve = self.card / "games/valve"
@@ -58,6 +62,9 @@ class Copy(unittest.TestCase):
         for name in ("config.cfg", "SAVE", "dlls", "media"):
             self.assertFalse((valve / name).exists(), name)
         self.assertEqual(zipfile.ZipFile(valve / "extras.pk3").namelist(), ["gfx/a.png"])
+        touch = zipfile.ZipFile(self.card / "games/cstrike/extras.pk3")
+        self.assertEqual(touch.namelist(), ["touch/a.png", "touch/b.cfg"])
+        self.assertEqual(touch.read("touch/b.cfg"), b"own")
         self.assertEqual((self.card / "photo.jpg").read_bytes(), b"mine")
         self.assertEqual((valve / "maps/my_own.bsp").read_bytes(), b"mine")
 
@@ -78,7 +85,7 @@ class Copy(unittest.TestCase):
         finally:
             sd_card.copy_file = real
         # None of them was checked, so all are copied again.
-        self.assertEqual(self.install(), 10)
+        self.assertEqual(self.install(), 11)
         self.assertEqual(self.install(), 0)
 
     def test_continues(self):
@@ -96,7 +103,7 @@ class Copy(unittest.TestCase):
         sd_card.write_files, sd_card.BATCH = stop, 1
         self.assertRaises(KeyboardInterrupt, self.install)
         sd_card.write_files = real
-        self.assertEqual(self.install(), 7)
+        self.assertEqual(self.install(), 8)
 
     def test_bad_card(self):
         real = sd_card.read_back
@@ -120,7 +127,7 @@ class Copy(unittest.TestCase):
         cs = {"cstrike": self.src / "cstrike"}
         self.assertRaisesRegex(Problem, "Half-Life", self.install, cs)
         (self.card / "valve").mkdir()  # the other place the firmware looks in
-        self.assertEqual(self.install(cs), 4)
+        self.assertEqual(self.install(cs), 5)
         self.assertTrue((self.card / "cstrike/cstrike.wad").is_file())
         (self.src / "valve/halflife.wad").unlink()
         games, notes = sd_card.find_games([self.src])

@@ -84,6 +84,10 @@ tool makes it from the files that `setup.sh` fetched. By hand, take it from any
 [Xash3D FWGS](https://github.com/FWGS/xash3d-fwgs/releases) download and put it in `games/valve/`. Without
 it these are missing or show as white boxes, but still work.
 
+Counter-Strike has an `extras.pk3` of its own in `games/cstrike/`, with the pictures and menus of the touch controls. The
+tool makes it from the client's files. Without it the touch buttons work but cannot be seen. A card filled before
+26 December does not have it: run the tool again, it copies only what is missing.
+
 The game modules are part of the firmware, so no `modules/` folder is needed.
 
 ## Play

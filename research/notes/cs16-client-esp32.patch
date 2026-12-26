@@ -237,7 +237,7 @@ index 1b3e5c7..c65de63 100644
  }
  
 diff --git a/cl_dll/menu.cpp b/cl_dll/menu.cpp
-index 6775e27..4daba48 100644
+index 6775e27..af68b0b 100644
 --- a/cl_dll/menu.cpp
 +++ b/cl_dll/menu.cpp
 @@ -110,6 +110,10 @@ int CHudMenu :: Draw( float flTime )
@@ -260,6 +260,23 @@ index 6775e27..4daba48 100644
  
  		while ( i < MAX_MENU_STRING && g_szMenuString[i] != '\0' && g_szMenuString[i] != '\n' )
  			i++;
+@@ -381,12 +385,12 @@ void CHudMenu::ShowVGUIMenu( int menuType )
+ 		szCmd = "exec touch/custom/dm_menu.cfg";
+ 		break;
+ 	case MENU_NUMERICAL_MENU:
+-#ifdef __ANDROID__
++#ifndef __ANDROID__
++		if( !gEngfuncs.pfnGetCvarFloat( "touch_enable" ))
++			return;
++#endif
+ 		szCmd = "exec touch/numerical_menu.cfg";
+ 		break;
+-#else
+-		return;
+-#endif
+ 	default:
+ 		UserCmd_OldStyleMenuClose();
+ 		return;
 diff --git a/cl_dll/studio_util.cpp b/cl_dll/studio_util.cpp
 index 9143be6..ad46396 100644
 --- a/cl_dll/studio_util.cpp

@@ -19,7 +19,16 @@ import time
 import zipfile
 from pathlib import Path
 
-EXTRAS = Path(__file__).resolve().parents[1] / "upstream/xash3d/3rdparty/extras/xash-extras"
+PORT = Path(__file__).resolve().parents[1]
+# Files of the engine and of the Counter-Strike client that the games do not have: folders to pack, and which of their
+# parts (None: all). Of two files with one name the last wins.
+EXTRAS = {
+    "valve": [(PORT / "upstream/xash3d/3rdparty/extras/xash-extras", None)],
+    "cstrike": [(PORT / "upstream/cs16-client/3rdparty/cs16client-extras",
+                 {"touch", "touch_default", "touch_presets", "userconfig.d", "media"}),
+                (PORT / "half-life/touch-cstrike", None)],
+}
+MISSING = {"valve": "Some menu pictures", "cstrike": "The touch buttons in the game"}
 STEAM_ID = {"valve": 70, "cstrike": 10}
 TITLE = {"valve": "Half-Life", "cstrike": "Counter-Strike 1.6"}
 # What an uninstalled game does not have: Steam leaves settings and saves behind.
@@ -112,17 +121,21 @@ def list_files(folder):
     return files, refused
 
 
-def pack_extras(source, out):
-    """The engine's own menu pictures and fonts, as its build packs them. Not compressed: quicker on the board."""
-    files = [f for f in sorted(source.rglob("*"))
-             if f.is_file() and f.suffix != ".svg" and f.relative_to(source).parts[0] != "scripts"
-             and not any(part.startswith(".") for part in f.relative_to(source).parts)]
-    if not files:
-        return False
+def pack_extras(sources, out):
+    """Menu and button pictures, fonts and touch menus. Not compressed: quicker on the board."""
+    files = {}
+    for source, wanted in sources:
+        found = [f for f in sorted(source.rglob("*"))
+                 if f.is_file() and f.suffix != ".svg" and f.relative_to(source).parts[0] != "scripts"
+                 and (wanted is None or f.relative_to(source).parts[0] in wanted)
+                 and not any(part.startswith(".") for part in f.relative_to(source).parts)]
+        if not found:
+            return False
+        files.update((f.relative_to(source).as_posix(), f) for f in found)
     with zipfile.ZipFile(out, "w", zipfile.ZIP_STORED) as pack:
-        for f in files:
+        for name in sorted(files):
             # A fixed date: the same contents give the same file, which is then not copied again.
-            pack.writestr(zipfile.ZipInfo(f.relative_to(source).as_posix()), f.read_bytes())
+            pack.writestr(zipfile.ZipInfo(name), files[name].read_bytes())
     os.utime(out, (1577836800, 1577836800))
     return True
 
@@ -313,12 +326,13 @@ def install(games, card, extras=EXTRAS, confirm=lambda: True):
         block, free = space.f_frsize, space.f_bavail * space.f_frsize
         for game, folder in games.items():
             files, refused = list_files(folder)
-            pack = Path(temporary) / "extras.pk3"
-            if game == "valve" and "extras.pk3" not in files:
-                if pack_extras(extras, pack):
+            pack = Path(temporary) / game / "extras.pk3"
+            pack.parent.mkdir()
+            if "extras.pk3" not in files:
+                if pack_extras(extras[game], pack):
                     files["extras.pk3"] = pack
                 else:
-                    print("Without extras.pk3: half-life/setup.sh was not run. Some menu pictures will be missing.")
+                    print(f"Without extras.pk3: half-life/setup.sh was not run. {MISSING[game]} will be missing.")
             changed = [(src, root / game / name) for name, src in files.items() if not is_current(src, root / game / name)]
             todo += changed
             print(f"{TITLE[game]}: {len(files)} files, {mib(sum(f.stat().st_size for f in files.values()))}; "
