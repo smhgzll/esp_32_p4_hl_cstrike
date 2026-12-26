@@ -434,8 +434,14 @@ adapt("${overlay}/sv_main.c" "${overlay}/sv_main.c" "\tSV_SendClientMessages ();
 adapt("${overlay}/host.c" "${overlay}/host.c"
     "\thost.pureframetime = Platform_DoubleTime() - t1;"
     [=[	host.pureframetime = Platform_DoubleTime() - t1;
-	// A late frame can bypass Xash's limiter. Allow FreeRTOS idle to run too.
-	Platform_Sleep( 1 );]=])
+	// A late frame can bypass Xash's limiter. Allow FreeRTOS idle to run too: it feeds the watchdog and frees
+	// ended tasks. All other tasks go before this one, so now and then is enough, a sleep takes up to 1 ms.
+	static double slept;
+	if( t1 - slept > 0.5 )
+	{
+		slept = t1;
+		Platform_Sleep( 1 );
+	}]=])
 adapt("${xash}/engine/client/titles.c" "${overlay}/titles.c"
     "#include \"common.h\"" "#include \"common.h\"\n#include \"platform.h\"")
 adapt("${overlay}/titles.c" "${overlay}/titles.c"

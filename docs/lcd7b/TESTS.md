@@ -266,7 +266,9 @@ with four team mates, standing at the start and looking the same way each time:
 | Skins of models as bytes with a palette | 46.1 ms | 32.4 ms | 27.5 ms | 19.7 ms |
 | Drawn in the panel's own colors | 46.0 ms | 32.4 ms | 25.8 ms | 19.5 ms |
 | Drawn on the display's own frame | 44.2 ms | 31.5 ms | 24.3 ms | 19.0 ms |
-| Walls handed over while the edges are scanned | **41.4 ms (24 FPS)** | **30.9 ms (32 FPS)** | **23.8 ms (42 FPS)** | **19.0 ms (53 FPS)** |
+| Walls handed over while the edges are scanned | 41.4 ms | 30.9 ms | 23.8 ms | 19.0 ms |
+| No sleep in every frame, smaller skins far away, fewer bands | 40.3 ms | 30.0 ms | 23.3 ms | 18.4 ms |
+| Bones turned with less arithmetic | **40.5 ms (25 FPS)** | **30.1 ms (33 FPS)** | **23.0 ms (43 FPS)** | **18.0 ms (56 FPS)** |
 
 - Skins of models are stored as one byte per texel with 256 colours of their own, and a table of lit colours replaces the
   lookups per pixel. That is 2 % on `de_airstrip` and nothing measurable on `de_dust2`: the time goes into waiting for
@@ -283,6 +285,18 @@ with four team mates, standing at the start and looking the same way each time:
   same color to the bit (all 65536 colors at 32 levels of light compared). Blends used the upper eight bits of a color and
   now use all: see-through colors are off by 3.3 of 255 instead of 28, added ones by nothing instead of 22 (root mean
   square), so glass, smoke and the radar look smoother than before.
+- The engine slept for a tick in every frame to feed the watchdog, which cost up to 1 ms. It now does so twice a second.
+- Behind each skin lie copies of half and a quarter of its size (a third more memory for skins). A triangle that would
+  skip over texels takes the smaller copy: 0.3 ms on `de_airstrip`. Three bands of the picture instead of six: 0.25 ms,
+  because a triangle that crosses a border is prepared twice.
+- Bones: sine and cosine are computed together (off by 9e-8 at most) and close poses are blended with a series (off by
+  1.4e-6 at most). The gain is 0.3 to 0.4 ms on `de_dust2` and not measurable on `de_airstrip`.
+- What the time goes into, counted on `de_airstrip` at 400x240: 26 400 lines of data and 4 600 of code are read from PSRAM
+  per frame. A line of 128 bytes takes 176 to 214 cycles, and while one core waits for it, the other one is held up too
+  when it needs the same bank of the first-level cache. So texels and depths that are not read help more than faster
+  arithmetic.
+- Tried and not used: writing the walls' depths on the second core (within 0.8 ms either way), coarser wall textures (1 % for
+  blurrier walls), the tightly coupled memory for tables (3 cycles per access, slower than the first-level cache).
 - 512 KB of second-level cache instead of 256: about 6 % on `c1a0`, and no internal memory left for Wi-Fi. Not used.
 
 Checked in the simulator with a view that turns in every frame and a second core that is slow at random moments: every
@@ -290,12 +304,12 @@ picture is the same as one drawn on one core (`c1a0`, `crossfire`, `c2a5`, `boot
 put in on purpose is noticed. Menus, HUD and scoreboard of Counter-Strike look right. The memory-checked build and joining
 a map again ran without a fault, also for the version with skins as bytes; with those, drawing with and without the table
 of lit colours gives the same picture. `cs_havana`, a map with little memory, with seven changes of the picture size and
-the menu opened in between: no fault, at least 2.3 MB PSRAM free.
+the menu opened in between: no fault, at least 2.2 MB PSRAM free.
 
 **Open, in this order:**
 
-1. Less work per frame. On `de_airstrip`, all on one core: triangles of models 21 %, walls 16 %, HUD
-   6 %, sky 3 %. A visible player costs bones for four blended poses.
+1. Less work per frame. Both cores are nearly full and the rest is spread out, so each step brings about 1 %: triangles of
+   a few pixels, the network's send path, bones of distant players.
 2. Not tried on the board: touch, a hub, switching the board off between saving and loading, a full server, the Steam
    broker.
 

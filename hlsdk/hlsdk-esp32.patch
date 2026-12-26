@@ -1,3 +1,73 @@
+diff --git a/cl_dll/studio_util.cpp b/cl_dll/studio_util.cpp
+index 441aca82..1fc6915d 100644
+--- a/cl_dll/studio_util.cpp
++++ b/cl_dll/studio_util.cpp
+@@ -99,6 +99,23 @@ void ConcatTransforms( float in1[3][4], float in2[3][4], float out[3][4] )
+ 
+ // angles index are not the same as ROLL, PITCH, YAW
+ 
++// Sine and cosine at once, for the bones of every player in view: off by less than 2e-7 up to a few turns.
++static inline void SinCosBone( float x, float *s, float *c )
++{
++	const int   turn = (int)( x * 0.636619772f + ( x < 0.0f ? -0.5f : 0.5f )); // quarters
++	const float r = ( x - turn * 1.5703125f ) - turn * 4.83826794897e-4f;
++	const float r2 = r * r;
++	const float sine = r + r * r2 * ( -1.6666654611e-1f + r2 * ( 8.3321608736e-3f - r2 * 1.9515295891e-4f ));
++	const float cosine = 1.0f - r2 * 0.5f + r2 * r2 * ( 4.166664568298827e-2f + r2 * ( -1.388731625493765e-3f + r2 * 2.443315711809948e-5f ));
++
++	*s = turn & 1 ? cosine : sine;
++	*c = turn & 1 ? sine : cosine;
++	if( turn & 2 )
++		*s = -*s;
++	if(( turn + 1 ) & 2 )
++		*c = -*c;
++}
++
+ /*
+ ====================
+ AngleQuaternion
+@@ -107,19 +124,11 @@ AngleQuaternion
+ */
+ void AngleQuaternion( float *angles, vec4_t quaternion )
+ {
+-	float angle;
+ 	float sr, sp, sy, cr, cp, cy;
+ 
+-	// FIXME: rescale the inputs to 1/2 angle
+-	angle = angles[2] * 0.5f;
+-	sy = sin( angle );
+-	cy = cos( angle );
+-	angle = angles[1] * 0.5f;
+-	sp = sin( angle );
+-	cp = cos( angle );
+-	angle = angles[0] * 0.5f;
+-	sr = sin( angle );
+-	cr = cos( angle );
++	SinCosBone( angles[2] * 0.5f, &sy, &cy );
++	SinCosBone( angles[1] * 0.5f, &sp, &cp );
++	SinCosBone( angles[0] * 0.5f, &sr, &cr );
+ 
+ 	quaternion[0] = sr * cp * cy - cr * sp * sy; // X
+ 	quaternion[1] = cr * sp * cy + sr * cp * sy; // Y
+@@ -221,7 +230,17 @@ void QuaternionSlerp( vec4_t p, vec4_t q, float t, vec4_t qt )
+ 
+ 	if( ( 1.0f + cosom ) > 0.000001f )
+ 	{
+-		if( ( 1.0f - cosom ) > 0.000001f )
++		if( cosom > 0.95f )
++		{
++			// Two frames of an animation are close: sin( a * omega ) / sin( omega ) as a series, off by less than 2e-6.
++			const float less = 1.0f - cosom;
++			const float w = less * ( 2.0f + less * ( 1.0f / 3.0f + less * ( 4.0f / 45.0f ))); // omega squared
++			const float a = 1.0f - t, a2 = 1.0f - a * a, t2 = 1.0f - t * t;
++
++			sclp = a * ( 1.0f + a2 * w * ( 1.0f / 6.0f + ( 4.0f + 3.0f * a2 ) * w * ( 1.0f / 360.0f )));
++			sclq = t * ( 1.0f + t2 * w * ( 1.0f / 6.0f + ( 4.0f + 3.0f * t2 ) * w * ( 1.0f / 360.0f )));
++		}
++		else if( ( 1.0f - cosom ) > 0.000001f )
+ 		{
+ 			omega = acos( cosom );
+ 			sinom = sin( omega );
 diff --git a/cl_dll/vgui_SchemeManager.cpp b/cl_dll/vgui_SchemeManager.cpp
 index 899878d5..b95c3c97 100644
 --- a/cl_dll/vgui_SchemeManager.cpp

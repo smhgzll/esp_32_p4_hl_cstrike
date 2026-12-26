@@ -3352,7 +3352,7 @@ static inline int R_GradientAt( const gradient_t *g, float x, float y )
 #define MAX_TRIANGLES 256
 #undef MAX_SKINS
 #define MAX_SKINS     128
-#define BANDS         6
+#define BANDS         3 // a triangle across two is prepared twice
 
 typedef struct
 {
@@ -4239,6 +4239,80 @@ def walls_in_parts(output):
     })
 
 
+def smaller_skins(output):
+    """Give every skin a copy of half and of a quarter the size, for models that are far away.
+
+    A triangle with four texels or more for a pixel reads the smaller copy. It skips the same texels as before, but they lie
+    side by side: a line of the PSRAM is read once for many pixels, not once for each. A third more memory for skins.
+    """
+    path = output / "r_local.h"
+    adapt(path, path, {
+        "const pixel_t *R_LitSkin( image_t *tex );\n": "const pixel_t *R_LitSkin( image_t *tex );\n"
+            "#define R_SKIN_LEVELS( width, height ) ((( width ) | ( height )) & 3 ? 1 : 3 )\n",
+    })
+    path = output / "r_image.c"
+    adapt(path, path, {
+        "\ttex->size = colors * sizeof( pixel_t ) + count;\n":
+            "\tconst int      levels = R_SKIN_LEVELS( tex->width, tex->height );\n\n"
+            "\ttex->size = colors * sizeof( pixel_t ) + count + ( levels > 1 ? count / 4 + count / 16 : 0 );\n",
+        "\tif( !averaged )\n\t{\n\t\tmemcpy( pixels, data, count );\n\t\treturn;\n\t}\n":
+            "\tif( !averaged )\n\t{\n\t\tmemcpy( pixels, data, count );\n\t\tR_SmallerSkins( pixels, tex->width, tex->height );\n\t\treturn;\n\t}\n",
+        "\t\tpixels[i] = found[k].nearest;\n\t}\n": "\t\tpixels[i] = found[k].nearest;\n\t}\n\tR_SmallerSkins( pixels, tex->width, tex->height );\n",
+        "// data: bytes, or averaged RGBA pixels\n": """// Behind the skin: every second texel of every second row, and the same of that.
+static void R_SmallerSkins( byte *from, int width, int height )
+{
+	for( int level = 1; level < R_SKIN_LEVELS( width, height ); level++ )
+	{
+		const int wide = width >> ( level - 1 ), high = height >> ( level - 1 );
+		byte      *to = from + wide * high;
+
+		for( int y = 0; y < high; y += 2 )
+			for( int x = 0; x < wide; x += 2 )
+				*to++ = from[y * wide + x];
+		from += wide * high;
+	}
+}
+
+// data: bytes, or averaged RGBA pixels
+""",
+    })
+    path = output / "r_polyse.c"
+    adapt(path, path, {
+        "\tconst skin_t skin = { r_affinetridesc.pskin, r_affinetridesc.palette,\n": "\tskin_t       skin = { r_affinetridesc.pskin, r_affinetridesc.palette,\n",
+        "\tconst skin_t *last = &batch->skins[batch->skin_count - 1];\n\n\tif( !batch->skin_count || ": """	int level = 0;
+
+	if( skin.palette && R_SKIN_LEVELS( skin.width, skin.height ) > 1 )
+	{
+		// texels of the triangle for each of its pixels
+		const float texels = fabsf((float)( b->s - a->s ) * ( c->t - a->t ) - (float)( c->s - a->s ) * ( b->t - a->t )) * ( 1.0f / 65536.0f / 65536.0f );
+		const float pixels = area * ( 1.0f / 256.0f );
+
+		if( texels >= pixels * 4.0f )
+		{
+			const int count = skin.width * skin.height;
+
+			level = texels >= pixels * 16.0f ? 2 : 1;
+			skin.pixels = (const byte *)skin.pixels + count + ( level > 1 ? count / 4 : 0 );
+			skin.width >>= level;
+			skin.height >>= level;
+		}
+	}
+
+	static int   used[3]; // the last skin of each level: neighbours can differ in it
+	const skin_t *last = &batch->skins[used[level]];
+
+	if( used[level] >= batch->skin_count || """,
+        "\t\tbatch->skins[batch->skin_count++] = skin;\n\t}\n": "\t\tused[level] = batch->skin_count;\n\t\tbatch->skins[batch->skin_count++] = skin;\n\t}\n",
+        "\tbatch->triangles[i].skin = batch->skin_count - 1;\n": """	batch->triangles[i].skin = used[level];
+	if( level )
+	{
+		for( int k = 0; k < 3; k++ )
+			batch->triangles[i].corner[k].s >>= level, batch->triangles[i].corner[k].t >>= level;
+	}
+""",
+    })
+
+
 def move_hot_code_to_iram(source, output):
     signatures = {
         "r_scan.c": (
@@ -4354,6 +4428,7 @@ def main():
             panel_colors(output)
             exchange_pictures(output)
             walls_in_parts(output)
+            smaller_skins(output)
         compact_resample = compact_texture_resampling(root / "ref/common/ref_image.c", output / "ref_image.c")
     for directory in (root / "ref/soft", root / "ref/common"):
         sources = sorted(directory.glob("*.c"))
