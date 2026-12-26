@@ -137,6 +137,10 @@ Each game lists only its own servers.
 | Any server that checks Steam accounts (most public ones) | only through the Steam broker, see below |
 | Servers secured by VAC | not known; the board has no VAC module, so expect a refusal |
 
+Some Xash3D servers are for players with a touch screen and refuse a mouse. The message box then leads to the page with
+*Ignore mouse*: with it ticked, the touch controls appear and the server lets you in. The mouse comes back when you join
+another server; to turn it on earlier, untick the box after leaving.
+
 Maps you don't have are downloaded into `saves/<game>_downloads/`. From the game server itself this takes minutes, as
 on a PC (about 25 KB/s); servers with a download address on the web (`http://`) are much faster. `https://` addresses
 are not supported and fall back to the slow way.

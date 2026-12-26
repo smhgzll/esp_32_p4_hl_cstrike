@@ -102,16 +102,17 @@ index 7ad7ac36..e92d3b94 100644
  
  	MSG_Init( &msg, __func__, buffer, len );
 diff --git a/engine/client/cl_main.c b/engine/client/cl_main.c
-index aafe2567..ba13ef4f 100644
+index aafe2567..a2db51f1 100644
 --- a/engine/client/cl_main.c
 +++ b/engine/client/cl_main.c
-@@ -27,12 +27,20 @@ GNU General Public License for more details.
+@@ -27,12 +27,21 @@ GNU General Public License for more details.
  
  #define CL_CONNECTION_TIMEOUT 15.0f
  #define CL_CONNECTION_RETRIES 5
 +#if LAKESHARK_XASH_LCD7B
 +#define CL_REJOIN_RETRIES 40 // two minutes: a router that starts again takes that long
 +static qboolean cl_rejoining; // the server went silent during a game
++static string cl_no_mouse_server; // refused us because of the mouse
 +#endif
  #define CL_TEST_RETRIES       5
  
@@ -126,7 +127,7 @@ index aafe2567..ba13ef4f 100644
  CVAR_DEFINE( cl_allow_download, "cl_allowdownload", "1", FCVAR_ARCHIVE, "allow to downloading resources from the server" );
  static CVAR_DEFINE( cl_allow_upload, "cl_allowupload", "1", FCVAR_ARCHIVE, "allow to uploading resources to the server" );
  CVAR_DEFINE_AUTO( cl_download_ingame, "1", FCVAR_ARCHIVE, "allow to downloading resources while client is active" );
-@@ -97,7 +105,13 @@ static CVAR_DEFINE_AUTO( topcolor, "0", FCVAR_USERINFO|FCVAR_ARCHIVE|FCVAR_FILTE
+@@ -97,7 +106,13 @@ static CVAR_DEFINE_AUTO( topcolor, "0", FCVAR_USERINFO|FCVAR_ARCHIVE|FCVAR_FILTE
  static CVAR_DEFINE_AUTO( bottomcolor, "0", FCVAR_USERINFO|FCVAR_ARCHIVE|FCVAR_FILTERABLE, "player bottom color" );
  CVAR_DEFINE_AUTO( rate, "25000", FCVAR_USERINFO|FCVAR_ARCHIVE|FCVAR_FILTERABLE, "player network rate" );
  
@@ -140,7 +141,7 @@ index aafe2567..ba13ef4f 100644
  static CVAR_DEFINE_AUTO( cl_advertise_engine_in_name, "1", FCVAR_ARCHIVE|FCVAR_PRIVILEGED, "add [Xash3D] to the nickname when connecting to GoldSrc servers" );
  static CVAR_DEFINE_AUTO( cl_log_outofband, "0", FCVAR_ARCHIVE, "log out of band messages, can be useful for server admins and for engine debugging" );
  static CVAR_DEFINE_AUTO( cl_autorecord, "0", 0, "automatically start recording a demo after joining the server" );
-@@ -1188,7 +1202,9 @@ static void CL_WriteSteamTicket( sizebuf_t *send )
+@@ -1188,7 +1203,9 @@ static void CL_WriteSteamTicket( sizebuf_t *send )
  	char buf[768] = { 0 }; // setti and steamemu return 768
  	int i = sizeof( buf );
  
@@ -150,7 +151,7 @@ index aafe2567..ba13ef4f 100644
  	{
  		MSG_WriteBytes( send, buf, 512 ); // specifically 512 bytes of zeros
  		return;
-@@ -1256,6 +1272,44 @@ void CL_SendGoldSrcConnectPacket( connprotocol_t proto, netadr_t adr, int challe
+@@ -1256,6 +1273,44 @@ void CL_SendGoldSrcConnectPacket( connprotocol_t proto, netadr_t adr, int challe
  	Con_Printf( "Trying to connect with GoldSrc %i protocol\n", gs_proto );
  }
  
@@ -195,7 +196,7 @@ index aafe2567..ba13ef4f 100644
  /*
  =======================
  CL_SendConnectPacket
-@@ -1313,6 +1367,14 @@ static void CL_SendConnectPacket( connprotocol_t proto, int challenge )
+@@ -1313,6 +1368,14 @@ static void CL_SendConnectPacket( connprotocol_t proto, int challenge )
  			}
  		}
  
@@ -210,7 +211,7 @@ index aafe2567..ba13ef4f 100644
  		CL_SendGoldSrcConnectPacket( proto, adr, challenge, NULL, 0 );
  	}
  	else
-@@ -1434,6 +1496,11 @@ static void CL_CheckForResend( void )
+@@ -1434,6 +1497,11 @@ static void CL_CheckForResend( void )
  	if( cls.demoplayback || cls.state != ca_connecting )
  		return;
  
@@ -222,7 +223,7 @@ index aafe2567..ba13ef4f 100644
  	if( cl_resend.value < CL_MIN_RESEND_TIME )
  		Cvar_DirectSetValue( &cl_resend, CL_MIN_RESEND_TIME );
  	else if( cl_resend.value > CL_MAX_RESEND_TIME )
-@@ -1478,10 +1545,17 @@ static void CL_CheckForResend( void )
+@@ -1478,10 +1546,17 @@ static void CL_CheckForResend( void )
  	else
  	{
  		// only retry so many times before failure.
@@ -240,7 +241,7 @@ index aafe2567..ba13ef4f 100644
  			return;
  		}
  
-@@ -1507,6 +1581,13 @@ static void CL_CheckForResend( void )
+@@ -1507,6 +1582,13 @@ static void CL_CheckForResend( void )
  		Con_Printf( "Connecting to %s... (retry #%i)\n", cls.servername, cls.connect_retry );
  		CL_SendGetChallenge( adr );
  	}
@@ -254,17 +255,20 @@ index aafe2567..ba13ef4f 100644
  }
  
  static qboolean CL_StringToProtocol( const char *s, connprotocol_t *proto )
-@@ -1567,6 +1648,9 @@ static void CL_Connect_f( void )
+@@ -1567,6 +1649,12 @@ static void CL_Connect_f( void )
  
  	Con_Printf( "server %s\n", server );
  	CL_Disconnect();
 +#if LAKESHARK_XASH_LCD7B
 +	cl_rejoining = false;
++	// the player turned the mouse off for another server
++	if( m_ignore.value && cl_no_mouse_server[0] && Q_stricmp( server, cl_no_mouse_server ))
++		Cvar_DirectSet( &m_ignore, "0" );
 +#endif
  
  	// TESTTEST: a see console during connection
  	UI_SetActiveMenu( false );
-@@ -1662,6 +1746,15 @@ void CL_ClearState( void )
+@@ -1662,6 +1750,15 @@ void CL_ClearState( void )
  	PM_ClearPhysEnts( clgame.pmove );
  	NetAPI_CancelAllRequests();
  
@@ -280,7 +284,7 @@ index aafe2567..ba13ef4f 100644
  	// wipe the entire cl structure
  	memset( &cl, 0, sizeof( cl ));
  	MSG_Clear( &cls.netchan.message );
-@@ -1781,8 +1874,16 @@ CL_Reconnect
+@@ -1781,8 +1878,16 @@ CL_Reconnect
  build a request to reconnect client
  =====================
  */
@@ -297,7 +301,7 @@ index aafe2567..ba13ef4f 100644
  	if( setup_netchan )
  	{
  		CL_SetupNetchanForProtocol( cls.net_protocol );
-@@ -1882,6 +1983,10 @@ void CL_Crashed( void )
+@@ -1882,6 +1987,10 @@ void CL_Crashed( void )
  	Host_WriteConfig();	// write config
  }
  
@@ -308,7 +312,7 @@ index aafe2567..ba13ef4f 100644
  /*
  =================
  CL_LocalServers_f
-@@ -1891,6 +1996,9 @@ static void CL_LocalServers_f( void )
+@@ -1891,6 +2000,9 @@ static void CL_LocalServers_f( void )
  {
  	Con_Printf( "Scanning for servers on the local network area...\n" );
  	NET_Config( true, true ); // allow remote
@@ -318,7 +322,7 @@ index aafe2567..ba13ef4f 100644
  
  	for( int i = 0; i < 10; i++ )
  	{
-@@ -1901,6 +2009,10 @@ static void CL_LocalServers_f( void )
+@@ -1901,6 +2013,10 @@ static void CL_LocalServers_f( void )
  
  		NET_NetadrSetType( &adr, NA_BROADCAST );
  		Netchan_OutOfBandPrint( NS_CLIENT, adr, A2A_INFO" %i", PROTOCOL_VERSION );
@@ -329,7 +333,7 @@ index aafe2567..ba13ef4f 100644
  
  		NET_NetadrSetType( &adr, NA_MULTICAST_IP6 );
  		Netchan_OutOfBandPrint( NS_CLIENT, adr, A2A_INFO" %i", PROTOCOL_VERSION );
-@@ -2306,6 +2418,16 @@ static void CL_ServerQueryChallenge( netadr_t from, int challenge )
+@@ -2306,6 +2422,16 @@ static void CL_ServerQueryChallenge( netadr_t from, int challenge )
  		CL_SendGoldSrcQuery( from, NETAPI_REQUEST_DETAILS, challenge );
  		return;
  	}
@@ -346,7 +350,7 @@ index aafe2567..ba13ef4f 100644
  }
  
  /*
-@@ -2694,7 +2816,7 @@ qboolean CL_IsFromConnectingServer( netadr_t from )
+@@ -2694,7 +2820,7 @@ qboolean CL_IsFromConnectingServer( netadr_t from )
  
  static void CL_HandleTestPacket( netadr_t from, sizebuf_t *msg )
  {
@@ -355,7 +359,7 @@ index aafe2567..ba13ef4f 100644
  	dword	crcValue;
  	int	realsize;
  	dword	crcValue2 = 0;
-@@ -2726,7 +2848,7 @@ static void CL_HandleTestPacket( netadr_t from, sizebuf_t *msg )
+@@ -2726,7 +2852,7 @@ static void CL_HandleTestPacket( netadr_t from, sizebuf_t *msg )
  	}
  
  	// reading test buffer
@@ -364,7 +368,7 @@ index aafe2567..ba13ef4f 100644
  
  	// procssing the CRC
  	CRC32_ProcessBuffer( &crcValue2, recv_buf, realsize );
-@@ -2946,7 +3068,11 @@ static void CL_ErrorMsg( const char *c, const char *args, netadr_t from, sizebuf
+@@ -2946,13 +3072,30 @@ static void CL_ErrorMsg( const char *c, const char *args, netadr_t from, sizebuf
  	else if( c[0] == S2C_GOLDSRC_REJECT_BADPASSWORD )
  	{
  		if( !Q_strnicmp( &c[1], "BADPASSWORD", 11 ))
@@ -377,7 +381,26 @@ index aafe2567..ba13ef4f 100644
  		else
  			Q_snprintf( formatted_msg, sizeof( formatted_msg ), "^3Server message^7\n%s", args + 1 );
  	}
-@@ -3355,14 +3481,54 @@ static void CL_ReadPackets( void )
+ 
++#if LAKESHARK_XASH_LCD7B
++	if( Q_strstr( formatted_msg, "m_ignore" ))
++	{
++		Q_strncpy( cl_no_mouse_server, cls.servername, sizeof( cl_no_mouse_server ));
++		// short enough for the box, which offers the page with the setting when it reads its name
++		Q_strncpy( formatted_msg, "This server allows no mouse.\nTo play with touch, tick\nIgnore mouse (m_ignore 1)", sizeof( formatted_msg ));
++	}
++#endif
++
+ 	// in case we're in console or it's classic mainui which doesn't support messageboxes
++#if LAKESHARK_XASH_LCD7B // connecting closes the menu; the box opens it again, or the reason would only be in the console
++	if( !UI_ShowMessageBox( formatted_msg ))
++#else
+ 	if( !UI_IsVisible() || !UI_ShowMessageBox( formatted_msg ))
++#endif
+ 		Msg( "%s\n", formatted_msg );
+ 
+ 	// don't disconnect, errormsg is a FWGS extension and
+@@ -3355,14 +3498,54 @@ static void CL_ReadPackets( void )
  	// check timeout
  	if( cls.state >= ca_connected && cls.state != ca_cinematic && !cls.demoplayback )
  	{
@@ -433,7 +456,7 @@ index aafe2567..ba13ef4f 100644
  }
  
  /*
-@@ -3547,10 +3713,10 @@ void CL_ProcessFile( qboolean successfully_received, const char *filename )
+@@ -3547,10 +3730,10 @@ void CL_ProcessFile( qboolean successfully_received, const char *filename )
  
  		if( cl.resourcesneeded.pNext == &cl.resourcesneeded )
  		{
@@ -446,7 +469,7 @@ index aafe2567..ba13ef4f 100644
  
  			if( CL_PrecacheResources( ))
  				CL_RegisterResources( &msg, cls.net_protocol );
-@@ -3935,6 +4101,9 @@ static void CL_InitLocal( void )
+@@ -3935,6 +4118,9 @@ static void CL_InitLocal( void )
  	cl.resourcesonhand.pNext = cl.resourcesonhand.pPrev = &cl.resourcesonhand;
  
  	Cvar_RegisterVariable( &cl_ticket_generator );
@@ -927,6 +950,22 @@ index 0d405d4e..aa53d193 100644
  
  		//MsgDev( D_NOTE, "touch %d %d\n", TO_SCRN_X(x), TO_SCRN_Y(y) );
  		if( type == event_down )
+diff --git a/engine/client/input/input.c b/engine/client/input/input.c
+index 712a86e1..9a92d6e1 100644
+--- a/engine/client/input/input.c
++++ b/engine/client/input/input.c
+@@ -41,7 +41,11 @@ static struct inputstate_s
+ 
+ CVAR_DEFINE_AUTO( m_pitch, "0.022", FCVAR_ARCHIVE | FCVAR_FILTERABLE, "mouse pitch value" );
+ CVAR_DEFINE_AUTO( m_yaw, "0.022", FCVAR_ARCHIVE | FCVAR_FILTERABLE, "mouse yaw value" );
++#if LAKESHARK_XASH_LCD7B // set for a server that forbids the mouse, so not kept for the next start
++CVAR_DEFINE_AUTO( m_ignore, DEFAULT_M_IGNORE, FCVAR_FILTERABLE, "ignore mouse events" );
++#else
+ CVAR_DEFINE_AUTO( m_ignore, DEFAULT_M_IGNORE, FCVAR_ARCHIVE | FCVAR_FILTERABLE, "ignore mouse events" );
++#endif
+ static CVAR_DEFINE_AUTO( look_filter, "0", FCVAR_ARCHIVE | FCVAR_FILTERABLE, "filter look events making it smoother" );
+ static CVAR_DEFINE_AUTO( m_rawinput, "1", FCVAR_ARCHIVE | FCVAR_FILTERABLE, "enable mouse raw input" );
+ 
 diff --git a/engine/client/parse/cl_parse.c b/engine/client/parse/cl_parse.c
 index 930c19bd..117bc6e2 100644
 --- a/engine/client/parse/cl_parse.c

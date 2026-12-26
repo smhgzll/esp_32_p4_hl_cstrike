@@ -306,6 +306,11 @@ a map again ran without a fault, also for the version with skins as bytes; with 
 of lit colours gives the same picture. `cs_havana`, a map with little memory, with seven changes of the picture size and
 the menu opened in between: no fault, at least 2.2 MB PSRAM free.
 
+A public Xash3D server for Counter-Strike was joined from the board over the Internet (26 December, by the user). It
+forbade the mouse, and the mouse stayed off afterwards. In the simulator, with a server that has `sv_allow_mouse 0`: the
+refusal is shown in a box, the touch controls appear once the mouse is off, the mouse then does nothing in the game but
+still works in the menu, and it comes back on the way to another server.
+
 **Open, in this order:**
 
 1. Less work per frame. Both cores are nearly full and the rest is spread out, so each step brings about 1 %: triangles of

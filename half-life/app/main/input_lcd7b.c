@@ -408,13 +408,20 @@ static void devices_changed(int keyboards, int pads)
 {
     static int last = -1;
     static float last_choice = -1;
-    const int now = (keyboards > 0) | (mouse.count > 0) << 1 | (pads > 0) << 2;
-    if (now == last && last_choice == p4_touch.value) return;
-    ESP_LOGI(TAG, "%d keyboards, %d mice, %d controllers", keyboards, mouse.count, pads);
+    static bool pending;
+    const bool aims = mouse.count && !m_ignore.value;  // some servers forbid the mouse
+    const int now = (keyboards > 0) | (mouse.count > 0) << 1 | (pads > 0) << 2 | aims << 3;
+    const bool changed = now != last || last_choice != p4_touch.value;
+    if (!changed && !pending) return;
+    const bool wanted = p4_touch.value >= 2 ? !aims && !pads : p4_touch.value > 0;
+    // The engine locks the setting while on a server; it follows when the player leaves.
+    pending = FBitSet(touch_enable.flags, FCVAR_READ_ONLY) && !touch_enable.value == wanted;
+    if (!pending) Cvar_SetValue("touch_enable", wanted);
+    if (!changed) return;
+    ESP_LOGI(TAG, "%d keyboards, %d mice%s, %d controllers", keyboards, mouse.count, mouse.count && !aims ? " (off)" : "",
+             pads);
     last = now;
     last_choice = p4_touch.value;
-    const bool wanted = p4_touch.value >= 2 ? !mouse.count && !pads : p4_touch.value > 0;
-    Cvar_SetValue("touch_enable", wanted);
     Cvar_SetValue("osk_enable", keyboards == 0);
 }
 
@@ -427,6 +434,9 @@ void Platform_RunEvents(void)
     mouse_motion();
     usb_input_event event;
     while (usb_input_next(&event)) {
+        // Turned off for a server that forbids it, the mouse still works in the menu. A button let go always counts.
+        if (m_ignore.value && cls.key_dest == key_game && event.value
+            && (event.type == USB_INPUT_BUTTON || event.type == USB_INPUT_WHEEL)) continue;
         if (event.type == USB_INPUT_KEY) keyboard_event(event.code, event.value);
         else if (event.type == USB_INPUT_BUTTON && event.code < 5) mouse_button(event.code, event.value);
         else if (event.type == USB_INPUT_WHEEL)
