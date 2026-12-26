@@ -15,7 +15,8 @@ The code in this repository is GPL-3.0 (see [LICENSE](LICENSE)) except for the p
 
 ## Fetched at build time
 
-These are not included here. The build uses your own checkouts at the commits listed in the README.
+These are not included here. The build uses your own checkouts at the commits
+listed in [half-life/setup.sh](half-life/setup.sh) and [docs/other-boards.md](docs/other-boards.md).
 
 | Project | License |
 |---|---|

@@ -15,7 +15,7 @@ The game needs more free PSRAM than a LakeShark app can use while the shell is r
 
 ## Build the game
 
-Follow the [main build instructions](../../README.md#build) through `link_hlsdk.py`. Use ESP-IDF 5.5.4 and 32 history entries. From the repo root, build the game in a separate directory.
+Follow the [main build instructions](../../docs/other-boards.md#build) through `link_hlsdk.py`. Use ESP-IDF 5.5.4 and 32 history entries. From the repo root, build the game in a separate directory.
 
 ```powershell
 $root = (Get-Location).Path

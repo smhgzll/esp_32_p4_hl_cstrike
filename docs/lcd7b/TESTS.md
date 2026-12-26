@@ -72,13 +72,13 @@ complaints and a file that was on the card before was still there. On 24 Decembe
 
 ## First session on the board
 
-**24 December 2026, commit 5852ff4:** flashed at 921600 baud, all hashes verified. The serial log shows chip v3.2, 32 MB
+**24 December 2026, commit 72aef24:** flashed at 921600 baud, all hashes verified. The serial log shows chip v3.2, 32 MB
 PSRAM at 250 MHz with its memory test passed, 24,947 KB of it free, the panel driver started, the microSD mounted at
 40 MHz, and after 1.8 s the message "No game files". That is as far as it goes without a game. The picture on the panel
 was not checked. "Incorrect size of core dump image" in the log is left over from the previous firmware and harmless.
 
 **The same day, with Half-Life on the card:** the first start crashed in a loop, because the engine's small blocks used up
-the internal RAM reserved for drivers (fixed in fa64cea). Since then: main menu 3 s after power-on, keyboard and mouse
+the internal RAM reserved for drivers (fixed in a2d3f2c). Since then: main menu 3 s after power-on, keyboard and mouse
 recognised, sound, `c1a0`, `c2a5` and `crossfire` load in 7 to 11 s and run; pictures read back over the serial console
 look right. The list of networks stayed empty whenever 19 access points were in range, because an answer that long never
 arrives from the ESP32-C6 (firmware 1.5.4); 13 did. Now the 12 strongest are asked for: 11 scans in a row worked.
@@ -260,9 +260,9 @@ with four team mates, standing at the start and looking the same way each time:
 
 | | `de_airstrip` 400x240 | 256x150 | `de_dust2` 400x240 | 256x150 |
 |---|---|---|---|---|
-| Before (90243d4) | 57.0 ms | 39.2 ms | 32.2 ms | 22.4 ms |
-| A line of pieces (35990fe) | 52.5 ms | 36.2 ms | 31.1 ms | 21.0 ms |
-| Two pictures overlap (9b1fd3e) | 47.0 ms | 33.0 ms | 27.7 ms | 19.5 ms |
+| Before (ed6bb47) | 57.0 ms | 39.2 ms | 32.2 ms | 22.4 ms |
+| A line of pieces (3a0abfe) | 52.5 ms | 36.2 ms | 31.1 ms | 21.0 ms |
+| Two pictures overlap (156c0c5) | 47.0 ms | 33.0 ms | 27.7 ms | 19.5 ms |
 | Skins of models as bytes with a palette | 46.1 ms | 32.4 ms | 27.5 ms | 19.7 ms |
 | Drawn in the panel's own colors | 46.0 ms | 32.4 ms | 25.8 ms | 19.5 ms |
 | Drawn on the display's own frame | 44.2 ms | 31.5 ms | 24.3 ms | 19.0 ms |
@@ -274,7 +274,7 @@ with four team mates, standing at the start and looking the same way each time:
   lookups per pixel. That is 2 % on `de_airstrip` and nothing measurable on `de_dust2`: the time goes into waiting for
   texels and depths, not into arithmetic. It stays because of the memory: 0.2 MB more free PSRAM on `de_airstrip`, 0.4 MB
   on `de_dust2`. Against the averaged texels, a skin made smaller is off by 1.4 to 3.0 of 255 (root mean square).
-- The message of commit 35990fe says 28.1 and 18.9 ms for `de_dust2`. That is wrong: the view had turned between the runs.
+- The message of commit 3a0abfe says 28.1 and 18.9 ms for `de_dust2`. That is wrong: the view had turned between the runs.
 - What it took: a second depth buffer, so that the walls of the next picture are found while the models of the last one are
   still drawn (given back when memory runs out); see-through HUD pictures and the HUD's triangles in the line, because one
   of them made the game wait for the whole picture; reading ahead by the second-level cache (`p4_ahead 0` turns it off).
@@ -337,7 +337,7 @@ pictures drawn in the line of pieces and at once are the same (`c1a0`, `crossfir
 once in 72 pixels of a fading HUD number and was the same in two repeats), also with the view that turns in every frame.
 All of this was repeated with the smoke that really runs, and `c1a2` was the same too.
 
-Smoke on the board, `de_dust2`, alone, one grenade, same place and direction (`cache/board-tools/bsmoke.sh`), mean frame
+Smoke on the board, `de_dust2`, alone, one grenade, same place and direction, mean frame
 time in ms over 50 or 60 frames. 16.6 ms is the limit of 60 FPS:
 
 | | 400x240 before | 400x240 now | 256x150 before | 256x150 now |
