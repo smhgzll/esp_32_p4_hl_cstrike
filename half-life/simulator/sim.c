@@ -604,6 +604,12 @@ esp_err_t game_display_set_size(int width, int height)
     return ESP_OK;
 }
 uint16_t *game_display_buffer(void) { return draw[drawing]; }
+uint16_t *game_display_exchange(uint16_t *frame)
+{
+    uint16_t *const free_frame = draw[drawing];
+    draw[drawing] = frame;
+    return free_frame;
+}
 esp_err_t game_display_present(void)
 {
     const uint16_t *frame = draw[drawing];

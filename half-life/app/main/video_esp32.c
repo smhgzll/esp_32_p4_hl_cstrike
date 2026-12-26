@@ -8,6 +8,7 @@
 #include "client.h"
 #include "platform.h"
 #include "vid_common.h"
+#include "sdkconfig.h"
 #include "display.h"
 #include "driver/uart.h"
 #include "esp_attr.h"
@@ -193,6 +194,10 @@ void *xash_profile_alloc_buffer(size_t size, int depth)
             buffer = heap_caps_malloc(size, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
         }
     }
+#ifdef LAKESHARK_XASH_LCD7B
+    // The display takes it as one of its frames.
+    if (!buffer && !depth) buffer = heap_caps_aligned_alloc(CONFIG_CACHE_L2_CACHE_LINE_SIZE, size, MALLOC_CAP_SPIRAM);
+#endif
     if (!buffer) buffer = malloc(size);
     if (buffer) {
         ESP_LOGI("xash_perf", "%s=%s bytes=%zu requested=%s", depth ? "depth" : "color",
@@ -535,6 +540,10 @@ static void convert_rows(void *context, int begin, int end)
     const uint16_t *src = convert_job.src + begin * convert_job.src_stride;
     const uint16_t *major = convert_job.major, *minor = convert_job.minor;
     for (int y = begin; y < end; ++y, dst += convert_job.dst_stride, src += convert_job.src_stride) {
+        if (!major) {  // the renderer draws in the panel's colors
+            memcpy(dst, src, convert_job.width * sizeof(*dst));
+            continue;
+        }
         // Fetch both indices before the dependent palette lookups on the P4.
         int x = 0;
         for (; x + 1 < convert_job.width; x += 2) {
@@ -545,6 +554,20 @@ static void convert_rows(void *context, int begin, int end)
         if (x < convert_job.width) dst[x] = output_pixel(major[src[x] >> 8] | minor[src[x] & 255]);
     }
 }
+
+#ifdef LAKESHARK_XASH_LCD7B
+uint16_t *xash_exchange_picture(uint16_t *drawn, int width, int height)
+{
+    if (cls.state != ca_active || !active_frame_logged || !par_worker) return NULL;
+    if (width != GAME_WIDTH || height != GAME_HEIGHT || esp_ptr_internal(drawn)) return NULL;
+    uint16_t *const next = game_display_exchange(drawn);
+    pixels = drawn;  // SW_LockBuffer has finished the last one
+    xash_shown = xash_next_piece();
+    xash_free = atomic_load(&line.done);  // nothing draws on the next one any more
+    xash_converting = 1;
+    return next;
+}
+#endif
 
 // Called only from the renderer's blit on the game task.
 void xash_convert_screen(uint16_t *dst, int dst_stride, const uint16_t *src, int src_stride,
@@ -565,7 +588,7 @@ void xash_convert_screen(uint16_t *dst, int dst_stride, const uint16_t *src, int
         const unsigned drawn = xash_next_piece();
         for (int row = 0; row < height; row += 16)
             xash_later(convert_rows, NULL, row, row + 16 < height ? row + 16 : height, drawn);
-        xash_shown = xash_next_piece();
+        xash_shown = xash_free = xash_next_piece();
         xash_converting = 1;
         return;  // and SW_UnlockBuffer leaves the frame to xash_finish_conversion
     }
@@ -574,7 +597,7 @@ void xash_convert_screen(uint16_t *dst, int dst_stride, const uint16_t *src, int
 }
 
 int xash_converting;
-unsigned xash_shown;
+unsigned xash_shown, xash_free;
 static void show_frame(void);
 
 void xash_finish_conversion(void)

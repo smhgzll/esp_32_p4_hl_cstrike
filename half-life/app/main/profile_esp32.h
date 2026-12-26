@@ -35,12 +35,15 @@ void xash_convert_screen(uint16_t *dst, int dst_stride, const uint16_t *src, int
                          int width, int height, const uint16_t *major, const uint16_t *minor);
 // The conversion of a game's frame goes on beside the next one. Before `src` is written again:
 extern int xash_converting;  // game task only
-extern unsigned xash_shown;  // the first piece after the conversion: what draws the next picture starts after it
+extern unsigned xash_shown;  // the first piece after the conversion
+extern unsigned xash_free;   // what draws the next picture starts after the pieces before this one
+// Gives the drawn picture to the display without a copy. Returns the next one to draw on, or NULL: convert it then.
+uint16_t *xash_exchange_picture(uint16_t *drawn, int width, int height);
 void xash_finish_conversion(void);
-static inline void xash_last_picture_needed(void) { if (xash_converting) xash_finish_conversion(); }
+static inline void xash_last_picture_needed(void) { if (xash_converting && xash_free == xash_shown) xash_finish_conversion(); }
 static inline void xash_picture_needed(void)
 {
-    xash_last_picture_needed();
+    if (xash_converting) xash_finish_conversion();
     xash_work_needed();
 }
 

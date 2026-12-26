@@ -22,6 +22,10 @@ esp_err_t game_display_brightness(unsigned percent);
 esp_err_t game_display_blank_for_restart(void);
 /* Get the next writable frame. Its ownership passes to the presenter on submit. */
 uint16_t *game_display_buffer(void);
+#ifdef LAKESHARK_XASH_LCD7B
+/* Takes a finished frame of the same size and kind (heap_caps_free) instead of that one, and returns that one. */
+uint16_t *game_display_exchange(uint16_t *frame);
+#endif
 esp_err_t game_display_present(void);
 /* Wait for the last submitted buffer to complete a full LCD refresh. */
 esp_err_t game_display_wait_visible(void);

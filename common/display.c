@@ -208,6 +208,15 @@ uint16_t *game_display_buffer(void)
     return draw_pixels[draw_slot];
 }
 
+#ifdef LAKESHARK_XASH_LCD7B
+uint16_t *game_display_exchange(uint16_t *frame)
+{
+    uint16_t *const free_frame = draw_pixels[draw_slot];
+    draw_pixels[draw_slot] = frame;
+    return free_frame;
+}
+#endif
+
 static esp_err_t wait_for_scanout(void)
 {
     if (!awaiting_refresh) return ESP_OK;

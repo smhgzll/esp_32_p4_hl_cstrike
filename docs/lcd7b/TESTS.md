@@ -263,7 +263,9 @@ with four team mates, standing at the start and looking the same way each time:
 | Before (90243d4) | 57.0 ms | 39.2 ms | 32.2 ms | 22.4 ms |
 | A line of pieces (35990fe) | 52.5 ms | 36.2 ms | 31.1 ms | 21.0 ms |
 | Two pictures overlap (9b1fd3e) | 47.0 ms | 33.0 ms | 27.7 ms | 19.5 ms |
-| Skins of models as bytes with a palette | **46.1 ms (22 FPS)** | **32.4 ms (31 FPS)** | **27.5 ms (36 FPS)** | **19.7 ms (51 FPS)** |
+| Skins of models as bytes with a palette | 46.1 ms | 32.4 ms | 27.5 ms | 19.7 ms |
+| Drawn in the panel's own colors | 46.0 ms | 32.4 ms | 25.8 ms | 19.5 ms |
+| Drawn on the display's own frame | **44.2 ms (23 FPS)** | **31.5 ms (32 FPS)** | **24.3 ms (41 FPS)** | **19.0 ms (53 FPS)** |
 
 - Skins of models are stored as one byte per texel with 256 colours of their own, and a table of lit colours replaces the
   lookups per pixel. That is 2 % on `de_airstrip` and nothing measurable on `de_dust2`: the time goes into waiting for
@@ -275,6 +277,11 @@ with four team mates, standing at the start and looking the same way each time:
   of them made the game wait for the whole picture; reading ahead by the second-level cache (`p4_ahead 0` turns it off).
 - The second core is now idle 6 % of the time on `de_airstrip` (21 % before) and 0 % on `de_dust2` (11 %). Larger buffers
   between the cores bring that to 0 % too, but no shorter frame (47.4 ms). From here on only less work helps.
+- The renderer kept red, green and blue in its own order of bits, which every pixel had to leave on its way to the panel.
+  It now draws in RGB565, and the finished picture is handed to the display instead of being copied. What is solid has the
+  same color to the bit (all 65536 colors at 32 levels of light compared). Blends used the upper eight bits of a color and
+  now use all: see-through colors are off by 3.3 of 255 instead of 28, added ones by nothing instead of 22 (root mean
+  square), so glass, smoke and the radar look smoother than before.
 - 512 KB of second-level cache instead of 256: about 6 % on `c1a0`, and no internal memory left for Wi-Fi. Not used.
 
 Checked in the simulator with a view that turns in every frame and a second core that is slow at random moments: every
@@ -286,8 +293,8 @@ the menu opened in between: no fault, at least 2.3 MB PSRAM free.
 
 **Open, in this order:**
 
-1. Less work per frame. On `de_airstrip`, all on one core: triangles of models 21 %, walls 16 %, conversion to the
-   panel's colours 7 % (vector instructions could do that), HUD 6 %. A visible player costs bones for four blended poses.
+1. Less work per frame. On `de_airstrip`, all on one core: triangles of models 21 %, walls 16 %, HUD
+   6 %, sky 3 %. A visible player costs bones for four blended poses.
 2. Not tried on the board: touch, a hub, switching the board off between saving and loading, a full server, the Steam
    broker.
 

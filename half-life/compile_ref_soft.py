@@ -1437,7 +1437,7 @@ static void D_SkyboxFillSurface( surf_t *surf )
 	{
 		if( first >= 0 && ( sky_count - first == 8 || sky_count == ARRAYSIZE( sky_spans )))
 		{
-			xash_later_view( D_SkyboxFillSpans, NULL, first, sky_count, xash_shown );
+			xash_later_view( D_SkyboxFillSpans, d_viewbuffer, first, sky_count, xash_free );
 			first = -1;
 		}
 		if( sky_count == ARRAYSIZE( sky_spans ))
@@ -1447,7 +1447,7 @@ static void D_SkyboxFillSurface( surf_t *surf )
 		sky_spans[sky_count++] = span;
 	}
 	if( first >= 0 )
-		xash_later_view( D_SkyboxFillSpans, NULL, first, sky_count, xash_shown );
+		xash_later_view( D_SkyboxFillSpans, d_viewbuffer, first, sky_count, xash_free );
 	sky_drawn = xash_next_piece();""" + text[end:]
     text = text.replace("static void D_SkyboxFillSurface( surf_t *surf )\n", """static const image_t *sky_faces[SKYBOX_MAX_SIDES];
 static const espan_t *sky_spans[1024];
@@ -2755,7 +2755,7 @@ static void D_QueueSpans( espan_t *pspan, int rendermode, int alpha, unsigned af
 
 void D_QueueSolidSpans( espan_t *pspan )
 {
-	D_QueueSpans( pspan, kRenderNormal, 0, xash_shown );
+	D_QueueSpans( pspan, kRenderNormal, 0, xash_free );
 }
 
 // Faces of plants, fences and glass one after the other, but the rows of a large one on both cores: they never overlap.
@@ -3976,6 +3976,242 @@ static qboolean GL_UploadTextureWithPalette( image_t *tex, rgbdata_t *pic, const
     })
 
 
+def cut(text, start, end):
+    """The part of text from start up to, not with, end."""
+    begin = text.index(start)
+    return text[begin:text.index(end, begin + len(start))]
+
+
+def panel_colors(output):
+    """Draw in the panel's RGB565 instead of RRRGGGBB GBRGBRGB with a conversion for each pixel.
+
+    What is solid keeps its color to the bit. Blends worked on the upper eight bits; now on all.
+    """
+    path = output / "r_local.h"
+    text = path.read_text(encoding="utf-8")
+    adapt(path, path, {
+        "\tuint16_t     light_components[8192];\n": "",
+        cut(text, "#ifdef SEPARATE_BLIT\n\tpixel_t      screen_minor", "\tpixel_t      color;\n"): "",
+        cut(text, "\tconst unsigned int components =", "}\n"): """\treturn vid.light_rb[level][source >> 12 | ( source << 3 & 0xf0 )] | vid.light_g[level][source >> 6 & 31] |
+		( source & 0x0821 );
+""",
+        cut(text, "static inline pixel_t R_AlphaBlendLow(", "#define LM_SAMPLE_SIZE_AUTO"): """// The parts of a color side by side with room above each: green << 21 | red << 11 | blue.
+#define WIDE_COLOR 0x07e0f81fu
+static inline uint32_t R_WideColor( pixel_t color )
+{
+	return ( color | (uint32_t)color << 16 ) & WIDE_COLOR;
+}
+
+static inline pixel_t R_NarrowColor( uint32_t wide )
+{
+	wide &= WIDE_COLOR;
+	return wide | wide >> 16;
+}
+
+// added: a wide color. Each part stops at its largest value.
+static inline pixel_t R_AddWide( pixel_t screen, uint32_t added )
+{
+	uint32_t       sum = R_WideColor( screen ) + added;
+	const uint32_t over = sum & 0x08010020;
+
+	if( over )
+		sum |= over - (( over & 0x00010020 ) >> 5 ) - (( over & 0x08000000 ) >> 6 );
+	return R_NarrowColor( sum );
+}
+
+static inline pixel_t R_TintColor( pixel_t source, pixel_t color )
+{
+	return (( source >> 11 ) * (( color >> 11 ) + 1u ) >> 5 ) << 11 |
+		(( source >> 5 & 63 ) * (( color >> 5 & 63 ) + 1u ) >> 6 ) << 5 | ( source & 31 ) * (( color & 31 ) + 1u ) >> 5;
+}
+
+// alpha: 0 to 7. In 32nds, rounded.
+#define ALPHA_WEIGHT( alpha ) ((( alpha ) * 32 + 3 ) / 7 )
+static inline pixel_t R_MixColors( unsigned weight, pixel_t source, pixel_t screen )
+{
+	return R_NarrowColor(( R_WideColor( source ) * weight + R_WideColor( screen ) * ( 32 - weight ) + 0x02008010 ) >> 5 );
+}
+
+// A texel with alpha: three bits of it, then red, green and blue without their lowest bits.
+static inline pixel_t R_AlphaTexel( pixel_t color, unsigned alpha )
+{
+	return alpha << 13 | ( color >> 12 ) << 9 | ( color >> 6 & 31 ) << 4 | ( color >> 1 & 15 );
+}
+
+static inline pixel_t R_AlphaTexelColor( pixel_t texel )
+{
+	return ( texel & 0x1e00 ) << 3 | ( texel & 0x01f0 ) << 2 | ( texel & 15 ) << 1;
+}
+
+#define BLEND_ALPHA( alpha, src, dst ) R_MixColors( ALPHA_WEIGHT( alpha ), src, dst )
+#define BLEND_ADD( src, screen )       R_AddWide( screen, R_WideColor( src ))
+#define BLEND_COLOR( src, color )      R_TintColor( src, color )
+
+""",
+        "#define TRANSPARENT_COLOR 0x0349       // 0xFF": "#define TRANSPARENT_COLOR 0x001f       // pure blue",
+    })
+
+    path = output / "r_glblit.c"
+    text = path.read_text(encoding="utf-8")
+    maps = cut(text, "static void R_BuildScreenMap( void )\n{", "\n}\n") + "\n}\n"
+    adapt(path, path, {
+        "\tR_BuildScreenMap();\n": "",
+        maps: "",
+        cut(text, "#define FOR_EACH_COLOR( x )", "static void R_BuildBlendMaps( void )"): "",
+        cut(text, "\tunsigned int r1, g1, b1;\n", "\tfor( unsigned int level = 0; level < 32; ++level )"): "",
+        """			const unsigned int packed_r = ( ( shade_r >> 2 ) << 13 )
+				| MOVE_BIT( shade_r, 1, 5 ) | MOVE_BIT( shade_r, 0, 2 );
+""": "",
+        cut(text, "\t\t\t\tconst unsigned int packed_b =", "\t\t\t}\n"):
+            "\t\t\t\tvid.light_rb[level][r | ( b << 4 )] = shade_r << 11 | shade_b;\n",
+        cut(text, "\t\t\tvid.light_g[level][g] =", "\t\t}\n"): "\t\t\tvid.light_g[level][g] = shade << 5;\n",
+        cut(text, "\n\t// Pack each channel into its own byte.", "}\n\n"): "",
+        cut(text, "static inline pixel_t R_Output565(", "static void R_ConvertScreen("): "",
+        "\t// Same per-pixel R_Output565 mapping; the host splits the rows across both cores.\n":
+            "\t// The colors are the panel's already.\n",
+        "\t\tvid.screen_major, vid.screen_minor );\n": "\t\tNULL, NULL );\n",
+        "R_Output565( vid.buffer[start + u] )": "vid.buffer[start + u]",
+    })
+
+    path = output / "r_image.c"
+    text = path.read_text(encoding="utf-8")
+    adapt(path, path, {
+        cut(text, "\tconst unsigned int major = (( r >> 2 ) << 5 )", "}\n"): "\treturn r << 11 | g << 5 | b;\n",
+        "tex->palette[i] >> 3 | ( rgba[3] * 8 / 256 ) << 13": "R_AlphaTexel( tex->palette[i], rgba[3] * 8 / 256 )",
+        "\t\t\t\tunsigned int alpha = ( rgba[3] * 8 / 256 ) << ( 16 - 3 );\n": "",
+        "( tex->pixels[j][i] >> 3 ) | alpha": "R_AlphaTexel( tex->pixels[j][i], rgba[3] * 8 / 256 )",
+    })
+
+    path = output / "r_triapi.c"
+    text = path.read_text(encoding="utf-8")
+    adapt(path, path, {
+        cut(text, "\n\tunsigned int major = ((( r >> 2 )", "}\n"): "\tvid.color = r << 11 | g << 5 | b;\n",
+    })
+
+    path = output / "r_surf.c"
+    adapt(path, path, {"\t\t\t\t\t\tsrc = src << 3;\n": "\t\t\t\t\t\tsrc = R_AlphaTexelColor( src );\n"})
+
+    path = output / "r_polyse.c"
+    adapt(path, path, {
+        "\t\t\tsrc = src << 3;\n": "\t\t\tsrc = R_AlphaTexelColor( src );\n",
+        "\t\t\t\t\t\ttemp = temp << 3;\n\t\t\t\t\t}\n": "\t\t\t\t\t\ttemp = R_AlphaTexelColor( temp );\n\t\t\t\t\t}\n",
+        "\t\t\t\t\ttemp = temp << 3;\n\t\t\t\t\ttemp = BLEND_COLOR(": "\t\t\t\t\ttemp = R_AlphaTexelColor( temp );\n\t\t\t\t\ttemp = BLEND_COLOR(",
+        # the compiler can't know that the picture does not hold them
+        "\tconst unsigned texels = width * skin->height;\n\n\tfor( ; count > 0;":
+            "\tconst unsigned texels = width * skin->height;\n\tconst pixel_t  tint = skin->color;\n\tconst int      whole = skin->alpha;\n\n\tfor( ; count > 0;",
+        "kind == BLENDED ? skin->alpha : 7": "kind == BLENDED ? whole : 7",
+        "src >> 13 & skin->alpha : src >> 13": "src >> 13 & whole : src >> 13",
+        "\t\tsrc = BLEND_COLOR( src, skin->color );\n": "\t\tif( tint != COLOR_WHITE )\n\t\t\tsrc = BLEND_COLOR( src, tint );\n",
+    })
+
+    path = output / "r_draw.c"
+    text = path.read_text(encoding="utf-8")
+    add_row = cut(text, "\t\t\tconst pixel_t  shown = !transparent ? src :", "\t}\n}\n")
+    adapt(path, path, {
+        cut(text, "// The renderer's color is RRRGGGBB GBRGBRGB", "// The source pixels that share one on the screen"): "",
+        "transparent ? source[i] << 3 : source[i]": "transparent ? R_AlphaTexelColor( source[i] ) : source[i]",
+        """			const unsigned color = R_Color565( p );
+			const int      part[4] = { color >> 11, color >> 5 & 63, color & 31, transparent""":
+        "\t\t\tconst int part[4] = { p >> 11, p >> 5 & 63, p & 31, transparent",
+        "\tconst unsigned p = R_PackColor( sum[0], sum[1], sum[2] );\n\treturn transparent ? sum[3] << 13 | p >> 3 : p;\n":
+            "\tconst pixel_t p = sum[0] << 11 | sum[1] << 5 | sum[2];\n\treturn transparent ? R_AlphaTexel( p, sum[3] ) : p;\n",
+        cut(text, "// With all bits. vid.addmap and vid.modmap have eight", "// Most of the HUD: added to the picture"): "",
+        "\tconst unsigned color = R_Color565( tint );\n\tconst unsigned red": "\tconst unsigned color = tint;\n\tconst unsigned red",
+        add_row: """			const unsigned c = !transparent ? src : alpha & src >> 13 ? R_AlphaTexelColor( src ) : 0;
+
+			added = (( c >> 5 & 63 ) * green >> 6 ) << 21 | (( c >> 11 ) * red >> 5 ) << 11 | ( c & 31 ) * blue >> 5;
+			last = src;
+		}
+		if( added )
+			*dest = R_AddWide( *dest, added );
+""",
+        "\t\t\t\tsrc = src << 3;\n": "\t\t\t\tsrc = R_AlphaTexelColor( src );\n",
+        "\tR_PrepareAdding();\n": "",
+        cut(text, "\t\t\tsrc = vid.modmap[", "\t\tif( alpha == 7 )"): "\t\t\tsrc = BLEND_COLOR( src, vid.color );\n",
+        cut(text, "\t\tstatic pixel_t lut[1024];\n", "\t\treturn;\n\t}\ngeneric:"): """		const unsigned weight = ALPHA_WEIGHT( alpha );
+		const uint32_t added = R_WideColor( src ) * weight + 0x02008010;
+		pixel_t        *dst = vid.buffer;
+
+		for( pixel_t *const end = dst + vid.height * vid.rowbytes; dst < end; dst++ )
+			*dst = R_NarrowColor(( R_WideColor( *dst ) * ( 32 - weight ) + added ) >> 5 );
+""",
+        "\tconst pixel_t *blended; // by the upper half of the pixel below\n": "",
+        cut(text, "\t\tif( p->add )\n", "\t\telse if( p->alpha < 7 )"): """		if( p->add )
+			for( int u = 0; u < p->w; u++ )
+				dest[u] = R_AddWide( dest[u], added );
+""",
+        "\t\t\t\tdest[u] = BLEND_ALPHA( p->alpha, p->src, dest[u] );\n":
+            "\t\t\t\tdest[u] = R_NarrowColor(( R_WideColor( dest[u] ) * ( 32 - weight ) + mixed ) >> 5 );\n",
+        "\tconst fill_t *p = context;\n": """	const fill_t   *p = context;
+	const unsigned weight = ALPHA_WEIGHT( p->alpha );
+	const uint32_t added = R_WideColor( p->src ), mixed = added * weight + 0x02008010;
+""",
+        "w, src, alpha, NULL, vid.rendermode == kRenderTransAdd }": "w, src, alpha, vid.rendermode == kRenderTransAdd }",
+        cut(text, "\t\tstatic struct { pixel_t blended[256];", "\t\tconst unsigned drawn = xash_next_piece();"): "",
+        "\t\ttables[i].end = xash_next_piece();\n": "",
+    })
+
+
+def exchange_pictures(output):
+    """Hand the drawn picture to the display instead of a copy, and draw the next one on the display's free frame.
+
+    Core 1 may still draw the last picture while the game begins the next, so each piece knows its own.
+    """
+    path = output / "r_edge.c"
+    adapt(path, path, {
+        "\t(void)context;\n\tfor( ; begin < end; begin++ )\n\t{\n\t\tconst espan_t *span = sky_spans[begin];\n":
+            "\tfor( ; begin < end; begin++ )\n\t{\n\t\tconst espan_t *span = sky_spans[begin];\n",
+        "pixel_t       *pdest = d_viewbuffer + r_screenwidth * span->v + span->u;\n\t\tint           count":
+            "pixel_t       *pdest = (pixel_t *)context + r_screenwidth * span->v + span->u;\n\t\tint           count",
+        "\t\tdrawn[turn] = xash_view_end;\n": "\t\tdrawn[turn] = xash_view_end;\n\t\tr_view_covers = RI.vrect.width == vid.width && RI.vrect.height == vid.height;\n",
+    })
+
+    path = output / "r_scan.c"
+    text = path.read_text(encoding="utf-8")
+    for name in ("D_DrawSpans16Job", "D_AlphaSpans16Job", "D_AddSpans16Job", "D_BlendSpans16Job"):
+        body = cut(text, f"static void {name}( const span_job_t *job )\n", "\n}\n")
+        if body.count("pdest = ( d_viewbuffer\n") != 1:
+            raise ValueError(f"Unexpected software renderer source: {name}")
+        text = text.replace(body, body.replace("pdest = ( d_viewbuffer\n", "pdest = ( job->viewbuffer\n"))
+    path.write_text(text, encoding="utf-8")
+    adapt(path, path, {
+        "\tshort *depthbuffer;\n": "\tshort *depthbuffer;\n\tpixel_t *viewbuffer;\n",
+        ".depthbuffer = d_pzbuffer }": ".depthbuffer = d_pzbuffer, .viewbuffer = d_viewbuffer }",
+    })
+
+    path = output / "r_polyse.c"
+    adapt(path, path, {
+        "\tshort    *depth;\n": "\tshort    *depth;\n\tpixel_t  *picture;\n",
+        "\tbatch->depth = d_pzbuffer;\n": "\tbatch->depth = d_pzbuffer;\n\tbatch->picture = d_viewbuffer;\n",
+        "const skin_t *skin, short *depth, int from": "const skin_t *skin, short *depth, pixel_t *picture, int from",
+        "(pixel_t *)d_viewbuffer + y * r_screenwidth + x0": "picture + y * r_screenwidth + x0",
+        "skin], b->depth, from": "skin], b->depth, b->picture, from",
+        "&skin, d_pzbuffer, first": "&skin, d_pzbuffer, d_viewbuffer, first",
+    })
+
+    path = output / "r_glblit.c"
+    adapt(path, path, {
+        "static void R_ConvertScreen( pixel_t *buffer )\n{\n": """static void R_ConvertScreen( pixel_t *buffer )
+{
+	if( r_view_covers && !game_picture.buffer ) // nothing of the next picture is left as it is
+	{
+		pixel_t *next = xash_exchange_picture( vid.buffer, vid.width, vid.height );
+
+		r_view_covers = false;
+		if( next )
+		{
+			vid.buffer = next;
+			return;
+		}
+	}
+""",
+    })
+    path = output / "r_main.c"
+    adapt(path, path, {"pixel_t      *d_viewbuffer;\n": "pixel_t      *d_viewbuffer;\nqboolean     r_view_covers; // the 3D view of this frame covers the picture\n"})
+    path = output / "r_local.h"
+    adapt(path, path, {"extern pixel_t      *d_viewbuffer;\n": "extern pixel_t      *d_viewbuffer;\nextern qboolean     r_view_covers;\n"})
+
+
 def move_hot_code_to_iram(source, output):
     signatures = {
         "r_scan.c": (
@@ -4088,6 +4324,8 @@ def main():
             textures_on_demand(output)
             resizable_screen(output)
             indexed_skins(output)
+            panel_colors(output)
+            exchange_pictures(output)
         compact_resample = compact_texture_resampling(root / "ref/common/ref_image.c", output / "ref_image.c")
     for directory in (root / "ref/soft", root / "ref/common"):
         sources = sorted(directory.glob("*.c"))
