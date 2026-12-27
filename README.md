@@ -3,6 +3,8 @@
 Half-Life and a Counter-Strike 1.6 client, running natively on the Waveshare ESP32-P4-WIFI6-Touch-LCD-7B. Game code,
 rendering, sound and input all run on the board. Nothing is streamed from a PC.
 
+![Counter-Strike 1.6 on the board, watching a match on de_dust2, with a USB keyboard and mouse](gallery/de_dust2.jpg)
+
 It is a port of [Xash3D FWGS](https://github.com/FWGS/xash3d-fwgs), based on
 [SAMS0N1TE/esp32p4-xash3d](https://github.com/SAMS0N1TE/esp32p4-xash3d).
 
@@ -71,5 +73,5 @@ It shows what it will copy and asks first. It does not format the card or delete
 Half-Life 1 SDK, whose [license](hlsdk/LICENSE) allows only free distribution. Read THIRD_PARTY.md before you share a
 built firmware.
 
-Half-Life and Counter-Strike are trademarks of Valve Corporation. This project is not affiliated with or endorsed by
-Valve.
+Half-Life and Counter-Strike are trademarks of Valve Corporation, and the game imagery in the photo belongs to Valve. This
+project is not affiliated with or endorsed by Valve.
